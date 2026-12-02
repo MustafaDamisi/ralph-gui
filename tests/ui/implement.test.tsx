@@ -79,7 +79,7 @@ describe('Live output', () => {
     expect(within(screen.getByTestId('task-1.1')).getByText('done')).toBeTruthy();
     expect(screen.getByRole('log').textContent).toContain('Editing src/index.ts');
     expect(screen.getByText('$0.42')).toBeTruthy();
-    expect(screen.getByText('1')).toBeTruthy();
+    expect(screen.getByText('Attempt').nextElementSibling?.textContent).toBe('1');
 
     act(() => es.emit({ type: 'run_finished', status: 'completed', totalCostUsd: 0.42 }));
     expect(es.closed).toBe(true);

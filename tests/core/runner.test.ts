@@ -271,3 +271,30 @@ describe('Plan and validate runs', () => {
     ]);
   });
 });
+
+describe('Per-run model', () => {
+  it('Override for one run', async () => {
+    const root = await repo();
+    const d = deps(ok, [true]);
+    const cfg = config({ model: 'sonnet' });
+    const first = createRunner({ root, config: cfg, change: 'demo', taskIds: ['1.1'], mode: 'single', model: 'haiku', deps: d.deps });
+    await first.start();
+    const args = d.claude.calls[0]!.args;
+    expect(args[args.indexOf('--model') + 1]).toBe('haiku');
+    expect(first.events[0]).toMatchObject({ type: 'run_started', model: 'haiku' });
+    const second = createRunner({ root, config: cfg, change: 'demo', taskIds: ['1.2'], mode: 'single', deps: d.deps });
+    await second.start();
+    const args2 = d.claude.calls[1]!.args;
+    expect(args2[args2.indexOf('--model') + 1]).toBe('sonnet');
+    expect(second.events[0]).toMatchObject({ model: 'sonnet' });
+  });
+
+  it('no model anywhere: no --model and no model in run_started', async () => {
+    const root = await repo();
+    const d = deps(ok, [true]);
+    const run = createRunner({ root, config: config(), change: 'demo', taskIds: ['1.1'], mode: 'single', deps: d.deps });
+    await run.start();
+    expect(d.claude.calls[0]!.args).not.toContain('--model');
+    expect(run.events[0]).not.toHaveProperty('model');
+  });
+});

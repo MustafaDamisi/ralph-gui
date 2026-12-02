@@ -3,7 +3,7 @@ import type { Api, RunEvent } from './api.js';
 
 export const MAX_LOG_LINES = 5000;
 
-export type TaskRunStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped';
+export type TaskRunStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped' | 'conflict';
 
 export interface ValidatorRow {
   id: string;
@@ -15,6 +15,8 @@ export interface ValidatorRow {
 
 export interface RunState {
   logs: string[];
+  /** The same lines tagged with the task they belong to (for parallel runs). */
+  entries: LogEntry[];
   taskStatus: Record<string, TaskRunStatus>;
   currentTask?: string;
   attempt: number;
@@ -23,7 +25,23 @@ export interface RunState {
   finished?: Extract<RunEvent, { type: 'run_finished' }>;
 }
 
-export const initialRunState: RunState = { logs: [], taskStatus: {}, attempt: 0, totalCostUsd: 0, validators: [] };
+export interface LogEntry {
+  text: string;
+  taskId?: string;
+}
+
+export const initialRunState: RunState = { logs: [], entries: [], taskStatus: {}, attempt: 0, totalCostUsd: 0, validators: [] };
+
+function taskIdOf(event: RunEvent): string | undefined {
+  return 'taskId' in event && typeof event.taskId === 'string' ? event.taskId : undefined;
+}
+
+/** Appends lines to both the plain log and the task-tagged entries, each capped at MAX_LOG_LINES. */
+function appendLines(state: RunState, text: string, taskId: string | undefined): Pick<RunState, 'logs' | 'entries'> {
+  const added = text.split(/\r?\n/).map((line) => (taskId ? { text: line, taskId } : { text: line }));
+  const entries = state.entries.concat(added);
+  return { logs: appendLogs(state.logs, text), entries: entries.length > MAX_LOG_LINES ? entries.slice(entries.length - MAX_LOG_LINES) : entries };
+}
 
 function appendLogs(logs: string[], text: string): string[] {
   const lines = text.split(/\r?\n/);
@@ -36,19 +54,19 @@ export function reduceRunEvent(state: RunState, event: RunEvent | { type: 'reset
     case 'reset':
       return initialRunState;
     case 'run_started':
-      return { ...state, logs: appendLogs(state.logs, `▶ ${event.kind} run started${event.mode ? ` (${event.mode === 'loop' ? 'loop until green' : 'single pass'})` : ''}`) };
+      return { ...state, ...appendLines(state, `▶ ${event.kind} run started${event.mode ? ` (${event.mode === 'loop' ? 'loop until green' : 'single pass'})` : ''}`, taskIdOf(event)) };
     case 'task_started':
       return {
         ...state,
         currentTask: event.taskId,
         attempt: 0,
         taskStatus: { ...state.taskStatus, [event.taskId]: 'running' },
-        logs: appendLogs(state.logs, `\n━━ Task ${event.taskId}: ${event.title}`),
+        ...appendLines(state, `\n━━ Task ${event.taskId}: ${event.title}`, taskIdOf(event)),
       };
     case 'attempt_started':
-      return { ...state, attempt: event.attempt, logs: appendLogs(state.logs, `── attempt ${event.attempt}`) };
+      return { ...state, attempt: event.attempt, ...appendLines(state, `── attempt ${event.attempt}`, taskIdOf(event)) };
     case 'log':
-      return { ...state, logs: appendLogs(state.logs, event.text) };
+      return { ...state, ...appendLines(state, event.text, taskIdOf(event)) };
     case 'attempt_finished':
       return { ...state, totalCostUsd: event.totalCostUsd };
     case 'validator_result': {
@@ -57,21 +75,33 @@ export function reduceRunEvent(state: RunState, event: RunEvent | { type: 'reset
       return {
         ...state,
         validators: [...others, row],
-        logs: appendLogs(state.logs, `${event.passed ? '✓' : '✗'} ${event.id} (${event.command}) ${event.passed ? 'passed' : 'failed'}`),
+        ...appendLines(state, `${event.passed ? '✓' : '✗'} ${event.id} (${event.command}) ${event.passed ? 'passed' : 'failed'}`, taskIdOf(event)),
+      };
+    }
+    case 'review_result': {
+      const counts = (['high', 'medium', 'low'] as const)
+        .map((sev) => [sev, event.findings.filter((f) => f.severity === sev).length] as const)
+        .filter(([, n]) => n > 0)
+        .map(([sev, n]) => `${n} ${sev}`);
+      const what = event.verdict === 'approve' ? 'approved' : event.verdict === 'changes_requested' ? 'changes requested' : 'inconclusive';
+      return {
+        ...state,
+        totalCostUsd: event.totalCostUsd,
+        ...appendLines(state, `Review ${event.taskId} (attempt ${event.attempt}): ${[what, ...counts].join(', ')}`, taskIdOf(event)),
       };
     }
     case 'task_finished':
       return {
         ...state,
         taskStatus: { ...state.taskStatus, [event.taskId]: event.status },
-        logs: appendLogs(state.logs, `━━ Task ${event.taskId}: ${event.status} after ${event.attempts} attempt(s)`),
+        ...appendLines(state, `━━ Task ${event.taskId}: ${event.status} after ${event.attempts} attempt(s)`, taskIdOf(event)),
       };
     case 'run_finished':
       return {
         ...state,
         finished: event,
         totalCostUsd: event.totalCostUsd,
-        logs: appendLogs(state.logs, `■ run ${event.status}${event.error ? `: ${event.error}` : ''}`),
+        ...appendLines(state, `■ run ${event.status}${event.error ? `: ${event.error}` : ''}`, taskIdOf(event)),
       };
     default:
       return state;

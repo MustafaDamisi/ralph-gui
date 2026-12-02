@@ -71,6 +71,7 @@ export function HistoryScreen({ api, visible }: { api: Api; visible: boolean }) 
                 <th>Kind</th>
                 <th>Change</th>
                 <th>Mode</th>
+                <th>Model</th>
                 <th>Status</th>
                 <th>Duration</th>
                 <th>Cost</th>
@@ -88,6 +89,7 @@ export function HistoryScreen({ api, visible }: { api: Api; visible: boolean }) 
                   <td>{r.kind}</td>
                   <td>{r.change ?? '–'}</td>
                   <td>{r.mode ?? '–'}</td>
+                  <td>{r.model ?? 'default'}</td>
                   <td>
                     <span className={`pill pill-${r.status}`}>{r.status.replace('_', ' ')}</span>
                   </td>

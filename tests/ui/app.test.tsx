@@ -23,6 +23,7 @@ describe('App shell', () => {
       'History',
       'Specs',
       'Settings',
+      'Terminal',
     ]);
     expect(screen.getByRole('tab', { name: /Overview/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText('/repos/demo')).toBeTruthy();

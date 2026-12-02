@@ -121,6 +121,8 @@ export interface ClaudeResult {
   exitCode: number | null;
   costUsd: number;
   isError: boolean;
+  /** The final `result` text of the stream, when Claude printed one. */
+  text?: string;
 }
 
 export interface ClaudeHandle {
@@ -141,6 +143,7 @@ export function startClaude({ args, cwd, spawn = defaultSpawn, onEvent }: RunCla
   const child = spawn(args, { cwd });
   let costUsd = 0;
   let sawResultError = false;
+  let resultText: string | undefined;
 
   const done = new Promise<ClaudeResult>((resolve, reject) => {
     let exitCode: number | null = null;
@@ -151,7 +154,7 @@ export function startClaude({ args, cwd, spawn = defaultSpawn, onEvent }: RunCla
     const maybeFinish = (): void => {
       if (settled || !exited || pending > 0) return;
       settled = true;
-      resolve({ exitCode, costUsd, isError: sawResultError || exitCode !== 0 });
+      resolve({ exitCode, costUsd, isError: sawResultError || exitCode !== 0, ...(resultText !== undefined ? { text: resultText } : {}) });
     };
 
     const pipe = (stream: Readable | null, kind: 'stdout' | 'stderr'): void => {
@@ -167,6 +170,7 @@ export function startClaude({ args, cwd, spawn = defaultSpawn, onEvent }: RunCla
           if (ev.type === 'result') {
             costUsd = ev.costUsd;
             sawResultError = ev.isError;
+            if (ev.text !== undefined) resultText = ev.text;
           }
           onEvent(ev);
         }

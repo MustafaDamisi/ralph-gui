@@ -1,8 +1,10 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
+import { streamSSE } from 'hono/streaming';
 import { isValidChangeName, readChange, resolveInsideChange } from '../core/change.js';
-import { ConfigError, configPath, configWarnings, DEFAULT_CONFIG, detectValidators, loadConfig, writeConfig, type RalphConfig } from '../core/config.js';
+import { ConfigError, isValidModelId, configPath, configWarnings, DEFAULT_CONFIG, detectValidators, loadConfig, writeConfig, type RalphConfig } from '../core/config.js';
 import { readHistory, readRunLog, RunNotFoundError } from '../core/history.js';
 import { buildOverview } from '../core/overview.js';
 import { listSpecs, readSpec, SpecNotFoundError } from '../core/spec-index.js';
@@ -24,6 +26,9 @@ import {
   taskDiff,
 } from '../core/review.js';
 import { readRecent, recordRecent } from '../core/recent.js';
+import { TerminalLimitError, TerminalManager, TerminalNotFoundError, TerminalUnavailableError, type TerminalEvent } from '../core/terminal.js';
+import { GitSetupError, initRepository, makeInitialCommit, previewInitialCommit } from '../core/git-setup.js';
+import { defaultLauncher, hasWindowsTerminal, LAUNCH_TARGETS, launchCommand, type LaunchTarget, type Launcher } from '../core/launch.js';
 import { createRunner, type RunnerDeps } from '../core/runner.js';
 import { ArchiveRun, PlanRun, ValidateRun } from '../core/runs.js';
 import { initOpenSpec, listChanges, openWorkspace } from '../core/workspace.js';
@@ -42,11 +47,18 @@ export interface AppOptions {
   extraOrigins?: string[];
   /** Record roots in the recent-repos list (default true). */
   recordRecent?: boolean;
+  /** Starts the user's terminal/editor/file manager (injected in tests). */
+  launcher?: Launcher;
+  /** Built-in terminal sessions (injected in tests). */
+  terminals?: TerminalManager;
 }
 
 export interface AppState {
   readonly activeRun: Run | undefined;
   readonly runs: ReadonlyMap<string, Run>;
+  readonly terminals: TerminalManager;
+  /** Per-start secret required by terminal endpoints. */
+  readonly sessionToken: string;
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -196,10 +208,12 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     const body = await jsonBody(c);
     const idea = body?.idea;
     if (typeof idea !== 'string' || idea.trim() === '') return c.json({ error: 'idea must be a non-empty string' }, 400);
+    const model = body?.model;
+    if (model !== undefined && !isValidModelId(model)) return c.json({ error: 'Invalid model id' }, 400);
     if (activeRun) return busy(c);
     const config = await configOr400(c);
     if (config instanceof Response) return config;
-    const run = new PlanRun({ root, config, idea, ...(options.deps ? { deps: options.deps } : {}) });
+    const run = new PlanRun({ root, config, idea, ...(model ? { model } : {}), ...(options.deps ? { deps: options.deps } : {}) });
     launch(run);
     return c.json({ runId: run.id }, 202);
   });
@@ -207,8 +221,12 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
   app.post('/api/runs', async (c) => {
     const body = await jsonBody(c);
     if (!body) return c.json({ error: 'Body must be JSON' }, 400);
-    const { change, taskIds, mode } = body;
+    const { change, taskIds, mode, model, agents } = body;
     if (mode !== 'single' && mode !== 'loop') return c.json({ error: 'mode must be "single" or "loop"' }, 400);
+    if (model !== undefined && !isValidModelId(model)) return c.json({ error: 'Invalid model id' }, 400);
+    if (agents !== undefined && (typeof agents !== 'number' || !Number.isInteger(agents) || agents < 1 || agents > 4)) {
+      return c.json({ error: 'agents must be an integer from 1 to 4' }, 400);
+    }
     if (typeof change !== 'string' || !isValidChangeName(change)) return c.json({ error: 'change is required' }, 400);
     if (!Array.isArray(taskIds) || taskIds.length === 0 || !taskIds.every((t) => typeof t === 'string')) {
       return c.json({ error: 'taskIds must be a non-empty array of strings' }, 400);
@@ -221,12 +239,15 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     const config = await configOr400(c);
     if (config instanceof Response) return config;
     try {
-      await checkPreconditions(root, config, change, options.deps?.git);
+      const plan = await checkPreconditions(root, config, change, options.deps?.git);
+      if (typeof agents === 'number' && agents > 1 && plan.isolation !== 'branch') {
+        return c.json({ error: 'Parallel agents need branch isolation: use a git repository with at least one commit and keep "isolation": "branch".' }, 400);
+      }
     } catch (err) {
       if (err instanceof PreconditionError) return c.json({ error: err.message }, 400);
       throw err;
     }
-    const run = createRunner({ root, config, change, taskIds: taskIds as string[], mode, ...(options.deps ? { deps: options.deps } : {}) });
+    const run = createRunner({ root, config, change, taskIds: taskIds as string[], mode, ...(model ? { model } : {}), ...(typeof agents === 'number' ? { agents } : {}), ...(options.deps ? { deps: options.deps } : {}) });
     launch(run);
     return c.json({ runId: run.id }, 202);
   });
@@ -321,6 +342,8 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     if (activeRun) return busy(c);
     const body = await jsonBody(c);
     const note = body?.note;
+    const model = body?.model;
+    if (model !== undefined && !isValidModelId(model)) return c.json({ error: 'Invalid model id' }, 400);
     const mode = body?.mode;
     if (typeof note !== 'string' || note.trim() === '') return c.json({ error: 'note must be a non-empty string' }, 400);
     if (mode !== 'single' && mode !== 'loop') return c.json({ error: 'mode must be "single" or "loop"' }, 400);
@@ -335,6 +358,7 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
         taskIds: plan.taskIds,
         mode: plan.mode,
         reviewerNote: plan.reviewerNote,
+        ...(model ? { model } : {}),
         ...(options.deps ? { deps: options.deps } : {}),
       });
       launch(run);
@@ -435,6 +459,195 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     return c.json({ runId: run.id }, 202);
   });
 
+
+
+  // --- built-in terminal ---------------------------------------------------
+
+  const sessionToken = randomBytes(32).toString('hex');
+  const terminals = options.terminals ?? new TerminalManager();
+  const tokenBuffer = Buffer.from(sessionToken);
+
+  // Same-origin pages can read this; other sites cannot (no CORS headers are ever sent).
+  app.get('/api/session', (c) => c.json({ token: sessionToken }));
+
+  const terminalGuard = async (c: Context, next: () => Promise<void>): Promise<Response | void> => {
+    const given = c.req.header('x-ralph-token') ?? c.req.query('token') ?? '';
+    const buf = Buffer.from(given);
+    if (buf.length !== tokenBuffer.length || !timingSafeEqual(buf, tokenBuffer)) {
+      return c.json({ error: 'Missing or invalid session token' }, 401);
+    }
+    try {
+      if (!(await loadConfig(root)).terminal) {
+        return c.json({ error: 'The built-in terminal is disabled for this repository ("terminal": false in .ralph/config.json).' }, 403);
+      }
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+    await next();
+  };
+  app.use('/api/terminals', terminalGuard);
+  app.use('/api/terminals/*', terminalGuard);
+
+  const terminalFailure = (c: Context, err: unknown): Response => {
+    if (err instanceof TerminalNotFoundError) return c.json({ error: err.message }, 404);
+    if (err instanceof TerminalUnavailableError) return c.json({ error: err.message }, 503);
+    if (err instanceof TerminalLimitError) return c.json({ error: err.message }, 409);
+    throw err;
+  };
+
+  app.get('/api/terminals', (c) => c.json(terminals.list()));
+
+  app.post('/api/terminals', async (c) => {
+    const body = (await jsonBody(c)) ?? {};
+    try {
+      return c.json(await terminals.create(root, body.cols, body.rows), 201);
+    } catch (err) {
+      return terminalFailure(c, err);
+    }
+  });
+
+  app.get('/api/terminals/:id/stream', (c) => {
+    const id = c.req.param('id');
+    if (!terminals.list().some((t) => t.id === id)) return c.json({ error: `Terminal not found: ${id}` }, 404);
+    const fromHeader = Number.parseInt(c.req.header('last-event-id') ?? '', 10);
+    const fromQuery = Number.parseInt(c.req.query('from') ?? '', 10);
+    const from = Number.isFinite(fromHeader) ? fromHeader + 1 : Number.isFinite(fromQuery) ? fromQuery : 0;
+    return streamSSE(c, async (stream) => {
+      const queue: TerminalEvent[] = [];
+      let wake: (() => void) | undefined;
+      let done = false;
+      let unsubscribe: () => void;
+      try {
+        unsubscribe = terminals.subscribe(id, from, (e) => {
+          queue.push(e);
+          wake?.();
+        });
+      } catch {
+        return;
+      }
+      stream.onAbort(() => {
+        done = true;
+        wake?.();
+      });
+      try {
+        while (!done) {
+          while (queue.length > 0 && !done) {
+            const e = queue.shift()!;
+            if (e.type === 'data') {
+              await stream.writeSSE({ id: String(e.seq), data: JSON.stringify(e) });
+            } else {
+              await stream.writeSSE({ data: JSON.stringify(e) });
+              done = true;
+            }
+          }
+          if (done) break;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          wake = undefined;
+        }
+      } finally {
+        unsubscribe();
+      }
+    });
+  });
+
+  app.post('/api/terminals/:id/input', async (c) => {
+    const body = await jsonBody(c);
+    if (typeof body?.data !== 'string') return c.json({ error: 'data must be a string' }, 400);
+    try {
+      terminals.write(c.req.param('id'), body.data);
+      return c.json({ ok: true });
+    } catch (err) {
+      return terminalFailure(c, err);
+    }
+  });
+
+  app.post('/api/terminals/:id/resize', async (c) => {
+    const body = (await jsonBody(c)) ?? {};
+    try {
+      terminals.resize(c.req.param('id'), body.cols, body.rows);
+      return c.json({ ok: true });
+    } catch (err) {
+      return terminalFailure(c, err);
+    }
+  });
+
+  app.delete('/api/terminals/:id', (c) => {
+    try {
+      terminals.close(c.req.param('id'));
+      return c.json({ ok: true });
+    } catch (err) {
+      return terminalFailure(c, err);
+    }
+  });
+
+  // --- quick actions ------------------------------------------------------
+
+  const launcher = options.launcher ?? defaultLauncher;
+
+  async function workspaceBody(): Promise<Record<string, unknown>> {
+    const ws = await openWorkspace(root);
+    return { ...ws, ...(await reviewState(ws.config.isolation)), activeRun: activeRun ? { id: activeRun.id, kind: activeRun.kind } : null };
+  }
+
+  const setupFailure = (c: Context, err: unknown): Response => {
+    if (err instanceof GitSetupError || err instanceof GitError) return c.json({ error: err.message }, 400);
+    throw err;
+  };
+
+  app.post('/api/git/init', async (c) => {
+    if (activeRun) return busy(c);
+    try {
+      await initRepository(root, options.deps?.git);
+      return c.json(await workspaceBody());
+    } catch (err) {
+      return setupFailure(c, err);
+    }
+  });
+
+  app.get('/api/git/initial-commit/preview', async (c) => {
+    try {
+      return c.json(await previewInitialCommit(root, options.deps?.git));
+    } catch (err) {
+      return setupFailure(c, err);
+    }
+  });
+
+  app.post('/api/git/initial-commit', async (c) => {
+    if (activeRun) return busy(c);
+    const body = (await jsonBody(c)) ?? {};
+    const name = typeof body.name === 'string' ? body.name : undefined;
+    const email = typeof body.email === 'string' ? body.email : undefined;
+    try {
+      const commit = await makeInitialCommit(
+        root,
+        { ...(name !== undefined ? { name } : {}), ...(email !== undefined ? { email } : {}), confirmSuspicious: body.confirmSuspicious === true },
+        options.deps?.git,
+      );
+      return c.json({ commit });
+    } catch (err) {
+      return setupFailure(c, err);
+    }
+  });
+
+  app.post('/api/open', async (c) => {
+    const body = await jsonBody(c);
+    const target = body?.target;
+    if (typeof target !== 'string' || !(LAUNCH_TARGETS as readonly string[]).includes(target)) {
+      return c.json({ error: 'target must be "terminal", "editor" or "folder"' }, 400);
+    }
+    const config = await configOr400(c);
+    if (config instanceof Response) return config;
+    try {
+      const cmd = launchCommand(target as LaunchTarget, { platform: process.platform, editor: config.editor, hasWindowsTerminal: hasWindowsTerminal() });
+      await launcher(cmd, root);
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 500);
+    }
+  });
+
   app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));
 
   // --- static UI ----------------------------------------------------------
@@ -467,6 +680,8 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     get runs() {
       return runs;
     },
+    terminals,
+    sessionToken,
   };
   return Object.assign(app, { state });
 }

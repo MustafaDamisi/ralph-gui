@@ -3,17 +3,17 @@
 ## Purpose
 The browser UI: app shell plus the Plan, Implement and Validate screens.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-built-in-terminal` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
 ### Requirement: App shell
-The UI MUST show a header with the workspace root path (as the repo switcher), a change selector and the isolation status, and a left sidebar navigation (`role="tablist"`, vertical) with the tabs "Overview", "Plan", "Implement", "Review", "Validate", "History", "Specs" and "Settings", in that order. "Overview" SHALL be selected by default unless an active run is found on load (then its screen is selected). When the workspace has no OpenSpec folder, it SHALL show an "Initialize OpenSpec" button instead of the tabs.
+The UI MUST show a header with the workspace root path (as the repo switcher), a change selector and the isolation status, and a left sidebar navigation (`role="tablist"`, vertical) with the tabs "Overview", "Plan", "Implement", "Review", "Validate", "History", "Specs", "Settings" and "Terminal", in that order. "Overview" SHALL be selected by default unless an active run is found on load (then its screen is selected). When the workspace has no OpenSpec folder, it SHALL show an "Initialize OpenSpec" button instead of the tabs.
 
 #### Scenario: Tabs shown
 - **GIVEN** a mocked API returning a workspace with `hasOpenSpec: true`
 - **WHEN** the app renders
-- **THEN** the tabs are exactly "Overview", "Plan", "Implement", "Review", "Validate", "History", "Specs", "Settings", in order, and "Overview" is selected
+- **THEN** the tabs are exactly "Overview", "Plan", "Implement", "Review", "Validate", "History", "Specs", "Settings", "Terminal", in order, and "Overview" is selected
 
 #### Scenario: Init offered
 - **GIVEN** a mocked workspace with `hasOpenSpec: false`
@@ -150,3 +150,75 @@ Implement (for the selected change) and Overview (per change) MUST offer "Archiv
 - **GIVEN** change `demo` where 1.1 is done and 9.1 is open
 - **WHEN** the user clicks "Archive change", ticks "Allow 9.1" and clicks "Archive"
 - **THEN** "Archive" was disabled before ticking, and fetch was called with `POST /api/changes/demo/archive` and body `{"allowOpen":["9.1"]}`
+
+### Requirement: Git setup on Overview
+When the overview's `git` is null, the Overview MUST show "Initialize git". After it succeeds (or when the repo has no commits), it SHALL show the preview, listing the files (first 200, with a total count) and highlighting suspicious ones, then:
+- Name and Email fields when `identity` is null.
+- An "I checked these files" checkbox when any are suspicious.
+- A "Make first commit" button, disabled until the required fields and checkbox are filled.
+
+After the commit, the workspace SHALL be reloaded.
+
+#### Scenario: Secrets must be confirmed
+- **GIVEN** a mocked preview with files `src/a.ts`, `config/prod.key`, suspicious `["config/prod.key"]` and identity null
+- **WHEN** the user fills Name and Email
+- **THEN** "Make first commit" is still disabled until "I checked these files" is ticked, and clicking it sends `POST /api/git/initial-commit` with body `{"name":"Dev","email":"dev@example.com","confirmSuspicious":true}`
+
+### Requirement: Model picker
+Plan, Implement and the Review retry form MUST show a model control with the options "Default (<configured model or Claude Code default>)", "Opus", "Sonnet", "Haiku" and "Custom…" (which shows a text field). Non-default choices SHALL send `model` (`opus`, `sonnet`, `haiku` or the custom text) with the run request, and the default sends no `model`. The last choice SHALL be remembered in `localStorage` per workspace root. History rows SHALL show the run's model, or "default".
+
+#### Scenario: Haiku for a run
+- **GIVEN** the Implement screen with open tasks 1.1 and 1.2
+- **WHEN** the user picks "Haiku" and clicks "Run"
+- **THEN** the request body is `{"change":"demo","taskIds":["1.1","1.2"],"mode":"single","model":"haiku"}`
+- **AND** after re-rendering the screen for the same root, "Haiku" is still selected
+
+### Requirement: Open in buttons
+The header MUST offer an "Open in…" menu with "Terminal", "Editor" and "Folder", each calling `POST /api/open` with the matching target and showing an error message on failure.
+
+#### Scenario: Open terminal
+- **WHEN** the user opens "Open in…" and clicks "Terminal"
+- **THEN** fetch was called with `POST /api/open` and body `{"target":"terminal"}`
+
+### Requirement: Reviewer in the UI
+Settings MUST offer a "Reviewer" select (Off / Advisory / Blocking) and a "Reviewer model" field. The run output SHALL show each `review_result` as a line such as `Review 1.1 (attempt 2): changes requested, 1 high, 2 low`. The Review tab SHALL list a task's stored reviewer findings (severity pill, file:line, message) under its files.
+
+#### Scenario: Findings in the Review tab
+- **GIVEN** a mocked review session whose task 1.1 has `review: { verdict: "changes_requested", findings: [{ severity: "high", file: "src/a.ts", line: 3, message: "missing scenario X" }] }`
+- **WHEN** the Review tab renders
+- **THEN** the 1.1 row shows "high", "src/a.ts:3" and "missing scenario X"
+
+#### Scenario: Review line in the log
+- **WHEN** the Implement screen receives `review_result` with `changes_requested`, one `high` and two `low` findings for task 1.1 attempt 2
+- **THEN** the output panel contains "Review 1.1 (attempt 2): changes requested, 1 high, 2 low"
+
+### Requirement: Terminal screen
+The Terminal tab MUST list open sessions as sub-tabs, with a "New terminal" button (disabled at 4 sessions) and a close button per session. On first opening, it SHALL fetch the token, list existing sessions and reattach to them (replay), or create one if there are none. Keystrokes SHALL be sent as `input`, and size changes as `resize`. On `exit` the session's sub-tab SHALL show "[process exited with code N]". A 503 or 403 SHALL show the server's message instead of a terminal.
+
+#### Scenario: New terminal sends the token
+- **GIVEN** a mocked session token "t0k" and no open sessions
+- **WHEN** the Terminal tab is opened
+- **THEN** fetch was called with `POST /api/terminals` and header `X-Ralph-Token: t0k`, and the stream URL contains `token=t0k`
+
+#### Scenario: Unavailable message
+- **GIVEN** `POST /api/terminals` responds 503 with `{ "error": "Terminal unavailable: run npm install @lydell/node-pty" }`
+- **WHEN** the Terminal tab is opened
+- **THEN** that message is shown and no terminal view is created
+
+### Requirement: Parallel agents on Implement
+The Implement screen MUST show an "Agents" control with the values 1–4 (default 1), disabled with an explanation when the workspace isolation is not `"branch"`. Values above 1 SHALL add `agents` to the run request. During a run, every running task SHALL show "running", the output panel SHALL prefix lines with `[<task id>]` when more than one task has run, and a "Show" filter (All, or one task) SHALL limit the panel to that task's lines. The `conflict` status SHALL have its own pill.
+
+#### Scenario: Two agents requested
+- **GIVEN** isolation `"branch"` and open tasks 1.1 and 1.2
+- **WHEN** the user sets Agents to 2 and clicks "Run"
+- **THEN** the request body is `{"change":"demo","taskIds":["1.1","1.2"],"mode":"single","agents":2}`
+
+#### Scenario: Filtered output
+- **GIVEN** a run emitting `log` "from one" for 1.1 and "from two" for 1.2, with both tasks started
+- **WHEN** the user picks "1.2" in "Show"
+- **THEN** the output panel contains "[1.2] from two" and not "from one"
+
+#### Scenario: Disabled without branch isolation
+- **GIVEN** a workspace with isolation `"none"`
+- **WHEN** the Implement screen renders
+- **THEN** the Agents control is disabled and explains that parallel agents need git

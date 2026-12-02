@@ -18,10 +18,22 @@ export interface RalphConfig {
   checkpointCommits: boolean;
   /** `branch`: each run works on a `ralph/<id>` branch with per-task commits. `none`: edit in place. */
   isolation: Isolation;
+  /** Command name used by "Open in editor" (no arguments, no paths). */
+  editor: string;
+  /** Reviewer agent after passing validators: off, advisory (never blocks) or blocking. */
+  reviewer: ReviewerMode;
+  /** Model for the reviewer; defaults to the run's model. */
+  reviewerModel?: string;
+  /** Built-in terminal tab enabled for this repo. */
+  terminal: boolean;
+  /** Parallel agents: "link" node_modules, "none", or a setup command run in each worktree. */
+  worktreeSetup: string;
   validators: Validator[];
 }
 
 export type Isolation = 'branch' | 'none';
+export type ReviewerMode = 'off' | 'advisory' | 'blocking';
+export const REVIEWER_MODES: readonly ReviewerMode[] = ['off', 'advisory', 'blocking'];
 export const ISOLATION_MODES: readonly Isolation[] = ['branch', 'none'];
 
 export type BaseConfig = Omit<RalphConfig, 'validators'>;
@@ -44,6 +56,10 @@ export const DEFAULT_CONFIG: Readonly<BaseConfig> = {
   runBudgetUsd: 5,
   checkpointCommits: false,
   isolation: 'branch',
+  editor: 'code',
+  reviewer: 'off',
+  terminal: true,
+  worktreeSetup: 'link',
 };
 
 export const VALIDATOR_SCRIPTS = ['typecheck', 'test', 'lint', 'build'] as const;
@@ -122,6 +138,30 @@ export function mergeConfig(raw: unknown, detected: Validator[]): RalphConfig {
     if (typeof raw.checkpointCommits !== 'boolean') throw new ConfigError('checkpointCommits must be true or false');
     config.checkpointCommits = raw.checkpointCommits;
   }
+  if ('reviewer' in raw) {
+    if (!REVIEWER_MODES.includes(raw.reviewer as ReviewerMode)) throw new ConfigError('reviewer must be "off", "advisory" or "blocking"');
+    config.reviewer = raw.reviewer as ReviewerMode;
+  }
+  if ('reviewerModel' in raw && raw.reviewerModel !== undefined && raw.reviewerModel !== null) {
+    if (!isValidModelId(raw.reviewerModel)) throw new ConfigError('reviewerModel must be a model id such as "haiku"');
+    config.reviewerModel = raw.reviewerModel;
+  }
+  if ('worktreeSetup' in raw) {
+    if (typeof raw.worktreeSetup !== 'string' || raw.worktreeSetup.trim() === '') {
+      throw new ConfigError('worktreeSetup must be "link", "none" or a setup command such as "npm ci"');
+    }
+    config.worktreeSetup = raw.worktreeSetup.trim();
+  }
+  if ('terminal' in raw) {
+    if (typeof raw.terminal !== 'boolean') throw new ConfigError('terminal must be true or false');
+    config.terminal = raw.terminal;
+  }
+  if ('editor' in raw) {
+    if (typeof raw.editor !== 'string' || !/^[A-Za-z0-9._-]+$/.test(raw.editor)) {
+      throw new ConfigError('editor must be a plain command name such as "code" or "cursor"');
+    }
+    config.editor = raw.editor;
+  }
   if ('isolation' in raw) {
     if (!ISOLATION_MODES.includes(raw.isolation as Isolation)) {
       throw new ConfigError(`isolation must be "branch" or "none" (got ${JSON.stringify(raw.isolation)})`);
@@ -170,7 +210,12 @@ export async function loadConfig(root: string): Promise<RalphConfig> {
 }
 
 /** The settings a user may write to `.ralph/config.json`. Anything else is rejected as a likely typo. */
-export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'validators'] as const;
+export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'terminal', 'worktreeSetup', 'validators'] as const;
+
+/** Model ids accepted for runs: Claude Code aliases (opus, sonnet, haiku) or full ids. */
+export function isValidModelId(model: unknown): model is string {
+  return typeof model === 'string' && /^[A-Za-z0-9._:[\]-]+$/.test(model) && model.length <= 100;
+}
 
 /**
  * Validates `values` with the same rules as loading, then writes exactly `values` (not the merged

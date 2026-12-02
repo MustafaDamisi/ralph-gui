@@ -3,7 +3,7 @@
 ## Purpose
 Opening a target repository, initializing OpenSpec in it, loading its `.ralph/config.json` with safe defaults, and detecting validators.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -106,3 +106,19 @@ The system MUST provide `writeConfig(root, values)`. It SHALL accept only the ke
 #### Scenario: Unrestricted shell warning
 - **WHEN** `configWarnings` is given `allowedTools: ["Read", "Bash"]`
 - **THEN** it returns one warning that mentions "Bash" and "unrestricted"
+
+### Requirement: Reviewer settings
+The config MUST accept `reviewer` (`"off"` | `"advisory"` | `"blocking"`, default `"off"`) and an optional `reviewerModel` (a model id as accepted for runs). Other values SHALL be rejected with an error naming the key. Both keys SHALL be accepted by `writeConfig`.
+
+#### Scenario: Defaults and validation
+- **GIVEN** no config, and separately `{"reviewer": "strict"}`
+- **WHEN** config is loaded
+- **THEN** the first has `reviewer: "off"`, and the second throws an error mentioning "reviewer"
+
+### Requirement: Worktree setup setting
+The config MUST accept an optional `worktreeSetup` string, default `"link"`, where `"link"` and `"none"` are special and any other non-empty string is a setup command. An empty or non-string value SHALL be rejected with an error mentioning `worktreeSetup`, and `writeConfig` SHALL accept the key.
+
+#### Scenario: Default and command
+- **GIVEN** no config, and separately `{"worktreeSetup": "npm ci"}`
+- **WHEN** config is loaded
+- **THEN** the first has `worktreeSetup: "link"` and the second `"npm ci"`

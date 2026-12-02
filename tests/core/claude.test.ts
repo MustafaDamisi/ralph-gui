@@ -170,3 +170,13 @@ describe('Windows launch resolution', () => {
     expect(resolveClaudeLaunch('darwin', {})).toEqual({ command: 'claude', prefixArgs: [], shell: false, promptViaStdin: false });
   });
 });
+
+describe('Per-run model for plans', () => {
+  it('Plan run uses the override and still has no shell', () => {
+    const args = buildPlanArgs('plan it', { ...DEFAULT_CONFIG, model: 'sonnet' }, 'opus');
+    expect(args[args.indexOf('--model') + 1]).toBe('opus');
+    expect(args.some((a) => a.startsWith('Bash'))).toBe(false);
+    const fallback = buildPlanArgs('plan it', { ...DEFAULT_CONFIG, model: 'sonnet' });
+    expect(fallback[fallback.indexOf('--model') + 1]).toBe('sonnet');
+  });
+});

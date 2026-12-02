@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api, ReviewInfo, RunMode } from '../api.js';
+import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
 
 interface Props {
   api: Api;
@@ -9,6 +10,8 @@ interface Props {
   onChanged: () => void;
   /** Called when a retry run starts, so the app can show its live output. */
   onRetryStarted: (runId: string) => void;
+  root?: string;
+  configuredModel?: string | undefined;
 }
 
 export function diffLineClass(line: string): string {
@@ -19,7 +22,7 @@ export function diffLineClass(line: string): string {
   return 'ctx';
 }
 
-export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted }: Props) {
+export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted, root = '', configuredModel }: Props) {
   const [session, setSession] = useState<ReviewInfo>();
   const [selected, setSelected] = useState<string>();
   const [diff, setDiff] = useState<string>();
@@ -29,6 +32,7 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted }: Props
   const [note, setNote] = useState('');
   const [retryMode, setRetryMode] = useState<RunMode>('single');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [modelChoice, setModelChoice] = useModelChoice(root);
 
   const load = useCallback(async () => {
     if (!reviewId) {
@@ -154,6 +158,22 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted }: Props
                   </li>
                 ))}
               </ul>
+              {t.review && t.review.findings.length > 0 && (
+                <ul className="findings" aria-label={`Reviewer findings for ${t.taskId}`}>
+                  {t.review.findings.map((f, i) => (
+                    <li key={i}>
+                      <span className={`pill sev-${f.severity}`}>{f.severity}</span>{' '}
+                      {f.file && (
+                        <code>
+                          {f.file}
+                          {f.line !== undefined ? `:${f.line}` : ''}
+                        </code>
+                      )}{' '}
+                      {f.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
               {session.status === 'pending' && (
                 <div className="actions">
                   <button type="button" disabled={busy || t.decision !== 'pending'} onClick={() => void act(() => api.acceptTask(session.id, t.taskId), false)}>
@@ -180,7 +200,7 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted }: Props
                   onSubmit={(e) => {
                     e.preventDefault();
                     void act(async () => {
-                      const { runId } = await api.retryTask(session.id, t.taskId, note, retryMode);
+                      const { runId } = await api.retryTask(session.id, t.taskId, note, retryMode, modelOf(modelChoice));
                       setRetryFor(undefined);
                       onRetryStarted(runId);
                     }, true);
@@ -201,6 +221,7 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted }: Props
                       Loop until green
                     </label>
                   </fieldset>
+                  <ModelPicker choice={modelChoice} onChange={setModelChoice} configured={configuredModel} />
                   <div className="actions">
                     <button type="submit" className="primary" disabled={busy || note.trim() === ''}>
                       Start retry

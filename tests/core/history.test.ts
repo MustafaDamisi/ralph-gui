@@ -103,3 +103,12 @@ describe('Run log replay', () => {
     await expect(readRunLog(root, 'nope')).rejects.toThrow(/not found/);
   });
 });
+
+describe('History model', () => {
+  it('History shows the model', async () => {
+    const root = await logs({
+      r1: [line({ type: 'run_started', kind: 'implement', model: 'haiku' }, '2026-12-01T10:00:00.000Z', 0), line({ type: 'run_finished', status: 'completed', totalCostUsd: 0 }, '2026-12-01T10:00:01.000Z', 1)],
+    });
+    expect((await readHistory(root)).runs[0]!.model).toBe('haiku');
+  });
+});

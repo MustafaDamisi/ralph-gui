@@ -18,13 +18,20 @@ export interface ConfigValues {
   runBudgetUsd?: number;
   checkpointCommits?: boolean;
   isolation?: 'branch' | 'none';
+  editor?: string;
+  reviewer?: 'off' | 'advisory' | 'blocking';
+  reviewerModel?: string;
   validators?: ValidatorInfo[];
 }
 
 export interface ConfigInfo {
   values: ConfigValues;
   effective: WorkspaceInfo['config'] | null;
-  defaults: Required<Omit<ConfigValues, 'model' | 'validators'>> & { model?: string };
+  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer'>> & {
+    model?: string;
+    editor?: string;
+    reviewer?: 'off' | 'advisory' | 'blocking';
+  };
   detectedValidators: ValidatorInfo[];
   warnings: string[];
   error?: string;
@@ -74,6 +81,11 @@ export interface ReviewTaskInfo {
   commit: string;
   decision: Decision;
   files: Array<{ path: string; additions: number; deletions: number }>;
+  review?: {
+    verdict: 'approve' | 'changes_requested' | 'inconclusive';
+    summary: string;
+    findings: Array<{ severity: 'high' | 'medium' | 'low'; file?: string; line?: number; message: string }>;
+  };
 }
 
 export interface ReviewInfo {
@@ -122,8 +134,8 @@ export interface Api {
   initWorkspace(): Promise<WorkspaceInfo>;
   getChange(name: string): Promise<ChangeInfo>;
   saveFile(change: string, path: string, content: string): Promise<void>;
-  startPlan(idea: string): Promise<{ runId: string }>;
-  startRun(change: string, taskIds: string[], mode: RunMode): Promise<{ runId: string }>;
+  startPlan(idea: string, model?: string): Promise<{ runId: string }>;
+  startRun(change: string, taskIds: string[], mode: RunMode, model?: string, agents?: number): Promise<{ runId: string }>;
   startValidate(): Promise<{ runId: string }>;
   stopRun(runId: string): Promise<void>;
   /** Streams a run's events; returns a function that closes the stream. Closes itself after run_finished. */
@@ -132,7 +144,7 @@ export interface Api {
   getTaskDiff(id: string, taskId: string): Promise<string>;
   acceptTask(id: string, taskId: string): Promise<ReviewInfo>;
   rejectTask(id: string, taskId: string): Promise<ReviewInfo>;
-  retryTask(id: string, taskId: string, note: string, mode: RunMode): Promise<{ runId: string }>;
+  retryTask(id: string, taskId: string, note: string, mode: RunMode, model?: string): Promise<{ runId: string }>;
   mergeReview(id: string): Promise<ReviewInfo>;
   discardReview(id: string): Promise<ReviewInfo>;
   getRecent(): Promise<RecentEntry[]>;
@@ -145,6 +157,30 @@ export interface Api {
   listSpecs(): Promise<SpecSummary[]>;
   getSpec(domain: string): Promise<SpecDetails & { content: string }>;
   archiveChange(name: string, allowOpen: string[]): Promise<{ runId: string }>;
+  gitInit(): Promise<WorkspaceInfo>;
+  gitPreview(): Promise<InitialCommitPreview>;
+  gitInitialCommit(body: { name?: string; email?: string; confirmSuspicious?: boolean }): Promise<{ commit: string }>;
+  openIn(target: 'terminal' | 'editor' | 'folder'): Promise<void>;
+  listTerminals(): Promise<TerminalInfo[]>;
+  createTerminal(cols: number, rows: number): Promise<TerminalInfo>;
+  terminalInput(id: string, data: string): Promise<void>;
+  terminalResize(id: string, cols: number, rows: number): Promise<void>;
+  closeTerminal(id: string): Promise<void>;
+  /** Streams a terminal's output (replayed from `from`); returns a function that closes the stream. */
+  openTerminalStream(id: string, onEvent: (event: TerminalStreamEvent) => void): Promise<() => void>;
+}
+
+export interface TerminalInfo {
+  id: string;
+  cwd: string;
+}
+
+export type TerminalStreamEvent = { type: 'data'; seq: number; data: string } | { type: 'exit'; code: number | null };
+
+export interface InitialCommitPreview {
+  files: string[];
+  suspicious: string[];
+  identity: { name: string; email: string } | null;
 }
 
 export function createApi(deps: ApiDeps = {}): Api {
@@ -169,6 +205,24 @@ export function createApi(deps: ApiDeps = {}): Api {
     return body as T;
   }
 
+  // Terminal endpoints need the per-server-start session token (fetched once, same-origin only).
+  let tokenPromise: Promise<string> | undefined;
+  const sessionToken = (): Promise<string> => {
+    tokenPromise ??= request<{ token: string }>('/api/session')
+      .then((r) => r.token)
+      .catch((err: unknown) => {
+        tokenPromise = undefined;
+        throw err;
+      });
+    return tokenPromise;
+  };
+  const terminalCall = async <T>(method: string, url: string, payload?: unknown): Promise<T> =>
+    request<T>(url, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'X-Ralph-Token': await sessionToken() },
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    });
+
   const send = <T>(method: string, url: string, payload?: unknown): Promise<T> =>
     request<T>(url, {
       method,
@@ -183,16 +237,16 @@ export function createApi(deps: ApiDeps = {}): Api {
     saveFile: async (change, path, content) => {
       await send('PUT', `/api/changes/${encodeURIComponent(change)}/files`, { path, content });
     },
-    startPlan: (idea) => send('POST', '/api/plan', { idea }),
-    startRun: (change, taskIds, mode) => send('POST', '/api/runs', { change, taskIds, mode }),
+    startPlan: (idea, model) => send('POST', '/api/plan', { idea, model }),
+    startRun: (change, taskIds, mode, model, agents) => send('POST', '/api/runs', { change, taskIds, mode, model, agents: agents && agents > 1 ? agents : undefined }),
     startValidate: () => send('POST', '/api/validate'),
     getReview: (id) => request<ReviewInfo>(`/api/reviews/${encodeURIComponent(id)}`),
     getTaskDiff: async (id, taskId) =>
       (await request<{ text: string }>(`/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/diff`)).text,
     acceptTask: (id, taskId) => send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/accept`),
     rejectTask: (id, taskId) => send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/reject`),
-    retryTask: (id, taskId, note, mode) =>
-      send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/retry`, { note, mode }),
+    retryTask: (id, taskId, note, mode, model) =>
+      send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/retry`, { note, mode, model }),
     mergeReview: (id) => send('POST', `/api/reviews/${encodeURIComponent(id)}/merge`),
     discardReview: (id) => send('POST', `/api/reviews/${encodeURIComponent(id)}/discard`),
     getRecent: () => request<RecentEntry[]>('/api/recent'),
@@ -205,6 +259,46 @@ export function createApi(deps: ApiDeps = {}): Api {
     listSpecs: () => request<SpecSummary[]>('/api/specs'),
     getSpec: (domain) => request<SpecDetails & { content: string }>(`/api/specs/${encodeURIComponent(domain)}`),
     archiveChange: (name, allowOpen) => send('POST', `/api/changes/${encodeURIComponent(name)}/archive`, { allowOpen }),
+    gitInit: () => send('POST', '/api/git/init'),
+    gitPreview: () => request<InitialCommitPreview>('/api/git/initial-commit/preview'),
+    gitInitialCommit: (body) => send('POST', '/api/git/initial-commit', body),
+    openIn: async (target) => {
+      await send('POST', '/api/open', { target });
+    },
+    listTerminals: () => terminalCall('GET', '/api/terminals'),
+    createTerminal: (cols, rows) => terminalCall('POST', '/api/terminals', { cols, rows }),
+    terminalInput: async (id, data) => {
+      await terminalCall('POST', `/api/terminals/${encodeURIComponent(id)}/input`, { data });
+    },
+    terminalResize: async (id, cols, rows) => {
+      await terminalCall('POST', `/api/terminals/${encodeURIComponent(id)}/resize`, { cols, rows });
+    },
+    closeTerminal: async (id) => {
+      await terminalCall('DELETE', `/api/terminals/${encodeURIComponent(id)}`);
+    },
+    openTerminalStream: async (id, onEvent) => {
+      if (!ES) throw new Error('EventSource is not available');
+      const token = await sessionToken();
+      const source = new ES(`/api/terminals/${encodeURIComponent(id)}/stream?token=${encodeURIComponent(token)}`);
+      let closed = false;
+      const close = (): void => {
+        if (!closed) {
+          closed = true;
+          source.close();
+        }
+      };
+      source.onmessage = (msg) => {
+        let event: TerminalStreamEvent;
+        try {
+          event = JSON.parse(msg.data) as TerminalStreamEvent;
+        } catch {
+          return;
+        }
+        onEvent(event);
+        if (event.type === 'exit') close();
+      };
+      return close;
+    },
     stopRun: async (runId) => {
       await send('POST', `/api/runs/${encodeURIComponent(runId)}/stop`);
     },

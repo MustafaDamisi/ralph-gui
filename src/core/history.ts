@@ -11,6 +11,7 @@ export interface RunSummary {
   kind: RunKind;
   mode?: RunMode;
   change?: string;
+  model?: string;
   status: HistoryStatus;
   startedAt: string;
   finishedAt?: string;
@@ -62,7 +63,7 @@ export function summarize(id: string, events: RunEvent[], activeRunId?: string):
   const tasks = { done: 0, failed: 0, blocked: 0, stopped: 0 };
   let cost = 0;
   for (const e of events) {
-    if (e.type === 'task_finished') tasks[e.status] += 1;
+    if (e.type === 'task_finished') tasks[e.status === 'conflict' ? 'failed' : e.status] += 1;
     if (e.type === 'attempt_finished') cost = e.totalCostUsd;
   }
   const summary: RunSummary = {
@@ -75,6 +76,7 @@ export function summarize(id: string, events: RunEvent[], activeRunId?: string):
   };
   if (first.mode) summary.mode = first.mode;
   if (first.change) summary.change = first.change;
+  if (first.model) summary.model = first.model;
   if (finished) {
     summary.finishedAt = finished.ts;
     summary.durationMs = Math.max(0, Date.parse(finished.ts) - Date.parse(first.ts));

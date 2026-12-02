@@ -14,6 +14,21 @@ export interface ReviewTask {
   commit: string;
   decision: Decision;
   revertCommit?: string;
+  /** The reviewer agent's last verdict for this task, if a reviewer ran. */
+  review?: ReviewVerdict;
+}
+
+export interface ReviewFinding {
+  severity: 'high' | 'medium' | 'low';
+  file?: string;
+  line?: number;
+  message: string;
+}
+
+export interface ReviewVerdict {
+  verdict: 'approve' | 'changes_requested' | 'inconclusive';
+  summary: string;
+  findings: ReviewFinding[];
 }
 
 export interface ReviewSession {

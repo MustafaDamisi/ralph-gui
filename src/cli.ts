@@ -127,7 +127,10 @@ export async function main(argv: string[]): Promise<void> {
     process.exit(1);
   });
 
+  // Shells must never outlive Ralph GUI.
+  process.on('exit', () => app.state.terminals.closeAll());
   const shutdown = (): void => {
+    app.state.terminals.closeAll();
     app.state.activeRun?.stop();
     server.close();
     process.exit(0);

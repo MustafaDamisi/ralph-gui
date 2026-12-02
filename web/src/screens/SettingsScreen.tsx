@@ -6,6 +6,8 @@ interface Form {
   maxAttemptsPerTask: string;
   runBudgetUsd: string;
   isolation: 'branch' | 'none';
+  reviewer: 'off' | 'advisory' | 'blocking';
+  reviewerModel: string;
   checkpointCommits: boolean;
   allowedTools: string;
   useDetected: boolean;
@@ -20,6 +22,8 @@ function toForm(info: ConfigInfo): Form {
     maxAttemptsPerTask: String(v.maxAttemptsPerTask ?? d.maxAttemptsPerTask),
     runBudgetUsd: String(v.runBudgetUsd ?? d.runBudgetUsd),
     isolation: v.isolation ?? d.isolation,
+    reviewer: v.reviewer ?? d.reviewer ?? 'off',
+    reviewerModel: v.reviewerModel ?? '',
     checkpointCommits: v.checkpointCommits ?? d.checkpointCommits,
     allowedTools: (v.allowedTools ?? d.allowedTools).join('\n'),
     useDetected: v.validators === undefined,
@@ -42,6 +46,8 @@ export function changedValues(form: Form, defaults: ConfigInfo['defaults']): Con
   if (Number(form.runBudgetUsd) !== defaults.runBudgetUsd) out.runBudgetUsd = Number(form.runBudgetUsd);
   if (form.checkpointCommits !== defaults.checkpointCommits) out.checkpointCommits = form.checkpointCommits;
   if (form.isolation !== defaults.isolation) out.isolation = form.isolation;
+  if (form.reviewer !== (defaults.reviewer ?? 'off')) out.reviewer = form.reviewer;
+  if (form.reviewerModel.trim() !== '') out.reviewerModel = form.reviewerModel.trim();
   if (!form.useDetected) out.validators = form.validators.map((v) => ({ id: v.id.trim(), command: v.command.trim() }));
   return out;
 }
@@ -125,6 +131,18 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
             <option value="branch">branch (review and undo)</option>
             <option value="none">none (edit in place)</option>
           </select>
+        </label>
+        <label className="field">
+          <span>Reviewer</span>
+          <select value={form.reviewer} onChange={(e) => set({ reviewer: e.target.value as Form['reviewer'] })}>
+            <option value="off">Off</option>
+            <option value="advisory">Advisory (report only)</option>
+            <option value="blocking">Blocking (retry on serious findings)</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Reviewer model</span>
+          <input type="text" value={form.reviewerModel} placeholder="(same as the run)" onChange={(e) => set({ reviewerModel: e.target.value })} />
         </label>
         <label className="check">
           <input

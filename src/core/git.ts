@@ -71,7 +71,13 @@ export function parseNumstat(text: string): FileStat[] {
 
 export type Git = ReturnType<typeof createGit>;
 
-export function createGit(cwd: string, run: GitRunner = defaultGitRunner) {
+export interface GitOptions {
+  /** Extra paths (relative to cwd) to keep out of every add, diff and status, e.g. a linked node_modules. */
+  exclude?: string[];
+}
+
+export function createGit(cwd: string, run: GitRunner = defaultGitRunner, gitOptions: GitOptions = {}) {
+  const EXCL = [EXCLUDE_RALPH, ...(gitOptions.exclude ?? []).map((p) => `:(exclude)${p}`)];
   const exec = (args: string[]): Promise<GitResult> => run(args, { cwd });
 
   const must = async (args: string[]): Promise<string> => {
@@ -95,6 +101,37 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner) {
   const refExists = async (ref: string): Promise<boolean> => (await exec(['rev-parse', '-q', '--verify', ref])).exitCode === 0;
 
   return {
+    /** Raw access for small one-off commands in core modules; still execFile, never a shell. */
+    exec,
+    must,
+
+    /** `git init -b main`, falling back for old git versions without `-b`. */
+    async init(): Promise<void> {
+      if ((await exec(['init', '-q', '-b', 'main'])).exitCode === 0) return;
+      await must(['init', '-q']);
+      await must(['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    },
+
+    /** Effective config value (local, global or system), or undefined. */
+    async configGet(key: string): Promise<string | undefined> {
+      const res = await exec(['config', '--get', key]);
+      const value = res.stdout.trim();
+      return res.exitCode === 0 && value !== '' ? value : undefined;
+    },
+
+    async configSetLocal(key: string, value: string): Promise<void> {
+      await must(['config', '--local', key, value]);
+    },
+
+    /** Paths `git add -A` would stage (respecting .gitignore, excluding .ralph/); changes nothing. */
+    async addDryRun(): Promise<string[]> {
+      const out = await must(['-c', 'core.quotePath=false', 'add', '-A', '--dry-run', '--', '.', ...EXCL]);
+      return out
+        .split('\n')
+        .map((l) => /^add '(.*)'\r?$/.exec(l)?.[1])
+        .filter((p): p is string => p !== undefined);
+    },
+
     async isRepo(): Promise<boolean> {
       const res = await exec(['rev-parse', '--is-inside-work-tree']);
       return res.exitCode === 0 && res.stdout.trim() === 'true';
@@ -146,7 +183,7 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner) {
 
     /** Changed or untracked paths anywhere in the repo, except under `.ralph/`. */
     async dirtyPaths(): Promise<string[]> {
-      const out = await must(['status', '--porcelain', '-z', '--untracked-files=all', '--', ':(top)', EXCLUDE_RALPH]);
+      const out = await must(['status', '--porcelain', '-z', '--untracked-files=all', '--', ':(top)', ...EXCL]);
       return out
         .split('\0')
         .filter((e) => e.length > 3)
@@ -167,7 +204,7 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner) {
 
     /** Commits every change except `.ralph/` (hooks skipped: validators are the gate); returns the hash. */
     async commitAll(subject: string, body?: string): Promise<string> {
-      await must(['add', '-A', '--', '.', EXCLUDE_RALPH]);
+      await must(['add', '-A', '--', '.', ...EXCL]);
       const message = body === undefined ? ['-m', subject] : ['-m', subject, '-m', body];
       await must([...(await identityArgs()), 'commit', '-q', '--no-verify', '--allow-empty', ...message]);
       return (await must(['rev-parse', 'HEAD'])).trim();
@@ -184,12 +221,22 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner) {
       await must(['clean', '-fdq', '-e', '.ralph']);
     },
 
+    /** Stages every change except `.ralph/` (no commit). */
+    async stageAll(): Promise<void> {
+      await must(['add', '-A', '--', '.', ...EXCL]);
+    },
+
+    /** Diff of the index against `base`, excluding `.ralph/`. */
+    async stagedDiff(base: string): Promise<string> {
+      return must(['diff', '--cached', '--no-color', '--no-ext-diff', base, '--', '.', ...EXCL]);
+    },
+
     async numstat(commit: string): Promise<FileStat[]> {
-      return parseNumstat(await must(['diff', '--numstat', '--no-color', `${commit}^`, commit, '--', '.', EXCLUDE_RALPH]));
+      return parseNumstat(await must(['diff', '--numstat', '--no-color', `${commit}^`, commit, '--', '.', ...EXCL]));
     },
 
     async diff(commit: string): Promise<string> {
-      return must(['diff', '--no-color', '--no-ext-diff', `${commit}^`, commit, '--', '.', EXCLUDE_RALPH]);
+      return must(['diff', '--no-color', '--no-ext-diff', `${commit}^`, commit, '--', '.', ...EXCL]);
     },
 
     /**
@@ -240,6 +287,43 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner) {
         }
         throw new GitError(`git merge failed: ${(res.stderr || res.stdout).trim()}`, args, res.stderr);
       }
+    },
+
+    /** Adds a detached worktree at `dir` for `commit`. */
+    async worktreeAdd(dir: string, commit: string): Promise<void> {
+      await must(['worktree', 'add', '-q', '--detach', dir, commit]);
+    },
+
+    async worktreeRemove(dir: string): Promise<void> {
+      await exec(['worktree', 'remove', '--force', dir]);
+    },
+
+    async worktreePrune(): Promise<void> {
+      await exec(['worktree', 'prune']);
+    },
+
+    /** Cherry-picks `commit`; on conflict aborts (tree unchanged) and throws GitConflictError. */
+    async cherryPick(commit: string): Promise<void> {
+      const args = [...(await identityArgs()), 'cherry-pick', '--allow-empty', '--keep-redundant-commits', commit];
+      const res = await exec(args);
+      if (res.exitCode === 0) return;
+      if (await refExists('CHERRY_PICK_HEAD')) {
+        await exec(['cherry-pick', '--abort']);
+        throw new GitConflictError(`Cherry-picking ${commit.slice(0, 8)} conflicts with commits landed meanwhile`, args, res.stderr);
+      }
+      throw new GitError(`git cherry-pick failed: ${(res.stderr || res.stdout).trim()}`, args, res.stderr);
+    },
+
+    /** Adds every change (minus exclusions) to the last commit, keeping its message. Returns the new hash. */
+    async amendAll(): Promise<string> {
+      await must(['add', '-A', '--', '.', ...EXCL]);
+      await must([...(await identityArgs()), 'commit', '-q', '--amend', '--no-edit', '--no-verify', '--allow-empty']);
+      return (await must(['rev-parse', 'HEAD'])).trim();
+    },
+
+    /** Restores one file to its HEAD version. */
+    async restoreFile(relPath: string): Promise<void> {
+      await must(['checkout', 'HEAD', '--', relPath]);
     },
 
     async deleteBranch(name: string): Promise<void> {

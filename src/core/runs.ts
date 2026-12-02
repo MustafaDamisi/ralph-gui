@@ -14,8 +14,9 @@ import { listChanges } from './workspace.js';
 /** File tools only: a plan run writes markdown and never gets a shell. */
 export const PLAN_ALLOWED_TOOLS: readonly string[] = ['Read', 'Write', 'Edit', 'Glob', 'Grep'];
 
-export function buildPlanArgs(prompt: string, config: Pick<RalphConfig, 'model' | 'runBudgetUsd'>): string[] {
-  return buildClaudeArgs(prompt, { allowedTools: PLAN_ALLOWED_TOOLS, ...(config.model ? { model: config.model } : {}) }, config.runBudgetUsd);
+export function buildPlanArgs(prompt: string, config: Pick<RalphConfig, 'model' | 'runBudgetUsd'>, modelOverride?: string): string[] {
+  const model = modelOverride ?? config.model;
+  return buildClaudeArgs(prompt, { allowedTools: PLAN_ALLOWED_TOOLS, ...(model ? { model } : {}) }, config.runBudgetUsd);
 }
 
 async function readOptional(file: string): Promise<string | undefined> {
@@ -30,6 +31,8 @@ export interface PlanRunOptions {
   root: string;
   config: RalphConfig;
   idea: string;
+  /** Overrides config.model for this run only. */
+  model?: string;
   deps?: Partial<RunnerDeps>;
 }
 
@@ -42,12 +45,13 @@ export class PlanRun extends BaseRun {
   }
 
   protected async execute(): Promise<{ status: Exclude<RunStatus, 'running'>; extra: { newChanges: string[] } }> {
-    this.emit({ type: 'run_started', kind: 'plan', budgetUsd: this.config.runBudgetUsd });
+    const model = this.options.model ?? this.config.model;
+    this.emit({ type: 'run_started', kind: 'plan', budgetUsd: this.config.runBudgetUsd, ...(model ? { model } : {}) });
     const beforeChanges = new Set(await listChanges(this.root));
     const projectMd = await readOptional(path.join(this.root, 'openspec', 'project.md'));
     const prompt = buildPlanPrompt({ idea: this.options.idea, ...(projectMd !== undefined ? { projectMd } : {}) });
     this.emit({ type: 'attempt_started', attempt: 1 });
-    const outcome = await this.runClaudeAttempt(buildPlanArgs(prompt, this.config), undefined, 1);
+    const outcome = await this.runClaudeAttempt(buildPlanArgs(prompt, this.config, this.options.model), undefined, 1);
     const newChanges = (await listChanges(this.root)).filter((c) => !beforeChanges.has(c));
     if (outcome === undefined) return { status: 'stopped', extra: { newChanges } };
     if (newChanges.length === 0) {

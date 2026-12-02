@@ -856,3 +856,142 @@ input[type='number'],
 .requirements ul {
   color: var(--muted);
 }
+
+/* --- quick actions ------------------------------------------------------- */
+
+.model-picker {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.model-picker label {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+}
+
+.open-in {
+  position: relative;
+}
+
+.open-in-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  min-width: 140px;
+  box-shadow: 0 8px 30px rgb(0 0 0 / 0.15);
+}
+
+.commit-files {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  max-height: 260px;
+  overflow: auto;
+  font-size: 13px;
+}
+
+.commit-files li.suspicious code {
+  color: var(--bad);
+}
+
+.identity {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.git-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.findings {
+  list-style: none;
+  margin: 4px 8px;
+  padding: 0;
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sev-high {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.sev-medium {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* --- terminal ------------------------------------------------------------ */
+
+.terminal-tabs {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.terminal-tab {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.terminal-tab.active {
+  border-color: var(--accent);
+}
+
+.terminal-tab button {
+  border: none;
+  background: none;
+  width: auto;
+}
+
+.terminal-area {
+  background: #1d1d1b;
+  border-radius: var(--radius);
+  padding: 6px;
+  height: 70vh;
+}
+
+.terminal-view {
+  height: 100%;
+}
+
+/* --- parallel agents ------------------------------------------------------ */
+
+.agents,
+.show-filter {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+}
+
+.output {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pill-conflict {
+  background: var(--bad-soft);
+  color: var(--bad);
+  border: 1px dashed var(--bad);
+}

@@ -25,6 +25,8 @@ export interface ImplementPromptInput {
   previousFailure?: ValidatorFailure[];
   /** Note from a human reviewer when a task is retried from the Review tab. Included on every attempt. */
   reviewerNote?: string;
+  /** Blocking findings from the reviewer agent on the previous attempt. */
+  reviewerFindings?: string;
 }
 
 /** Keeps the last `limit` characters, which is where test failures usually are. */
@@ -34,7 +36,7 @@ export function tail(text: string, limit = FAILURE_OUTPUT_LIMIT): string {
 }
 
 export function buildImplementPrompt(input: ImplementPromptInput): string {
-  const { change, task, specPaths, validators, previousFailure, reviewerNote } = input;
+  const { change, task, specPaths, validators, previousFailure, reviewerNote, reviewerFindings } = input;
   const parts: string[] = [];
   parts.push(
     `You are implementing one task of the OpenSpec change "${change}" in this repository.`,
@@ -69,6 +71,9 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
       'A previous version of this task was rejected in review. Follow this note from the reviewer:',
       reviewerNote,
     );
+  }
+  if (reviewerFindings && reviewerFindings.trim() !== '') {
+    parts.push('', '## Reviewer findings', 'A reviewer checked your previous attempt against the spec and asked for these changes:', reviewerFindings);
   }
   if (previousFailure && previousFailure.length > 0) {
     parts.push('', '## Previous attempt failed', 'Fix these failures. Validator output (last part):');

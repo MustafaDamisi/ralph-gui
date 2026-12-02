@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api, Overview } from '../api.js';
 import { ArchiveDialog } from '../components/ArchiveDialog.js';
+import { GitSetupCard } from '../components/GitSetupCard.js';
 
 interface Props {
   api: Api;
@@ -43,6 +44,16 @@ export function OverviewScreen({ api, visible, onOpenChange, onGoToReview, onCha
         <section className="card">
           <h3>Repository</h3>
           {!g && <p className="muted">Not a git repository</p>}
+          {(!g || g.lastCommits.length === 0) && (
+            <GitSetupCard
+              api={api}
+              isRepo={g !== null}
+              onDone={() => {
+                onChanged();
+                void load();
+              }}
+            />
+          )}
           {g && (
             <>
               <p className="repo-line">

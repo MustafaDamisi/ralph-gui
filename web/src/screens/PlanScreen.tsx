@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Api } from '../api.js';
 import { ChangeFiles } from '../components/ChangeFiles.js';
 import { LogPanel } from '../components/LogPanel.js';
+import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
 import { useRun } from '../runState.js';
 
 interface Props {
@@ -9,11 +10,14 @@ interface Props {
   change: string | undefined;
   onChangeCreated: (name: string) => void;
   attachRunId?: string | undefined;
+  root?: string;
+  configuredModel?: string | undefined;
 }
 
-export function PlanScreen({ api, change, onChangeCreated, attachRunId }: Props) {
+export function PlanScreen({ api, change, onChangeCreated, attachRunId, root = '', configuredModel }: Props) {
   const [idea, setIdea] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  const [modelChoice, setModelChoice] = useModelChoice(root);
   const run = useRun(api, (finished) => {
     const created = finished.newChanges?.[0];
     if (created) onChangeCreated(created);
@@ -41,7 +45,7 @@ export function PlanScreen({ api, change, onChangeCreated, attachRunId }: Props)
           />
         </label>
         <div className="actions">
-          <button type="button" className="primary" disabled={run.running || idea.trim() === ''} onClick={() => void run.start(() => api.startPlan(idea))}>
+          <button type="button" className="primary" disabled={run.running || idea.trim() === ''} onClick={() => void run.start(() => api.startPlan(idea, modelOf(modelChoice)))}>
             Create plan
           </button>
           {run.running && (
@@ -49,6 +53,7 @@ export function PlanScreen({ api, change, onChangeCreated, attachRunId }: Props)
               Stop
             </button>
           )}
+          <ModelPicker choice={modelChoice} onChange={setModelChoice} configured={configuredModel} disabled={run.running} />
           <span className="muted">Claude gets file tools only (no shell) and writes to openspec/changes/.</span>
         </div>
         {run.error && <p className="error">{run.error}</p>}

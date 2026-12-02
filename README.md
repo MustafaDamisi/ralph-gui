@@ -36,6 +36,25 @@ Options:
 
 If the repo has no `openspec/` folder, the UI offers **Initialize OpenSpec**, which creates `openspec/{specs,changes,archive}` and a `project.md` stub. It never touches your source code.
 
+## Starting from scratch
+
+Open any folder, even one without git. On **Overview**, click **Initialize git** (creates a `main` branch and a `.gitignore` with `node_modules/`, `.ralph/runs/`, `.ralph/reviews/` and `.env*`, without committing). You then see exactly which files the first commit will contain. Likely secrets (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*credentials*.json`) are flagged and need an explicit "I checked these files". If git doesn't know your name and email yet, you enter them (saved to the repo's local git config). After that first commit, review and undo work.
+
+## Choosing a model per run
+
+Plan, Implement and **Retry with note** each have a **Model** picker: *Default* (the repo's `model` setting, or Claude Code's default), *Opus*, *Sonnet*, *Haiku*, or *Custom…* for any model id. The choice applies to that run only, is remembered per repo in your browser, and appears in **History**.
+
+## Open in your own tools
+
+**Open in…** in the header launches your terminal (Windows Terminal when installed, otherwise cmd), your editor (`editor` setting, default `code`) or your file manager, in the repo folder.
+
+## Terminal
+
+The **Terminal** tab gives you up to 4 real shell sessions (PowerShell on Windows, `$SHELL` elsewhere) in the repo folder, rendered with xterm.js. They survive a page reload (the last 256 KB of output is replayed). Closing a terminal, or quitting Ralph GUI, kills the shell and everything it started.
+
+- **Safety:** besides the `127.0.0.1`/Host/Origin checks, every terminal request needs a random token created when Ralph GUI starts (sent as an `X-Ralph-Token` header, which other websites cannot send). Turn the terminal off for a repo with `"terminal": false` in `.ralph/config.json`.
+- **If it says "Terminal unavailable":** the optional native module failed to install. Run `npm install @lydell/node-pty` in the ralph-gui folder and restart.
+
 ## Working across repos
 
 Click the repository path in the header to switch repos without restarting: pick one of your 10 most recent repos or paste a folder path. Switching is refused while a run is active. The recent list lives in `~/.ralph-gui/recent.json` (set `RALPH_GUI_HOME` to keep it elsewhere). The server still only listens on `127.0.0.1` and never lists your filesystem.
@@ -67,6 +86,30 @@ In a git repository (the default `"isolation": "branch"`), nothing Claude does r
 Commits on the run branch use `--no-verify`, because the configured validators are already the gate and pre-commit hooks (lint-staged etc.) would slow every task down. The final merge into your branch runs hooks normally. If git has no `user.email`, run-branch commits use `Ralph GUI <ralph-gui@localhost>`.
 
 Set `"isolation": "none"` (or use a folder that isn't a git repo) to edit in place, as before. The header then shows **"No undo: changes are made in place"**.
+
+## Parallel agents
+
+Set **Agents** on the Implement screen to 2-4 to run that many selected tasks at the same time (started in file order). It needs a git repository with branch isolation.
+
+- **Isolation:** each task gets its own git worktree under `~/.ralph-gui/worktrees/...` (outside your repo), created from the run branch when the task starts. Claude and the validators run there, so agents never touch each other's files. Retries after failing validators continue in the same worktree.
+- **Dependencies:** `worktreeSetup` in `.ralph/config.json`. `"link"` (default) links your repo's `node_modules` into each worktree (a junction on Windows; it is never committed, and removing a worktree never touches your real `node_modules`). `"none"` does nothing, and any other string is a setup command run in each worktree, e.g. `"npm ci"`.
+- **Landing:** a finished task is cherry-picked onto the run branch, one at a time, then its `tasks.md` tick is added, so you still get exactly one commit per task in the Review tab. If it conflicts with a task that landed first, Loop mode retries it in a fresh worktree from the newer state, and Single pass marks it `conflict`.
+- **Limits:** one shared run budget (each call gets at most `remaining / agents`), a blocked task stops new tasks from starting, and **Stop** stops every agent.
+- **Output:** with several tasks running, each line is prefixed with `[task id]`, and **Show** filters the output to one task.
+
+Parallel runs help most for independent tasks. Tests that share fixed ports, files or databases may clash when run at the same time; keep Agents at 1 for those.
+
+## Reviewer agent
+
+Validators prove the code builds and the tests pass, not that the task does what the spec asks. Turn on the **reviewer** (Settings, or `"reviewer"` in `.ralph/config.json`) and, after a task's validators pass, a second Claude with **read-only tools** (`Read`, `Glob`, `Grep`) checks the task's diff against the task text and the spec scenarios and answers with a JSON verdict.
+
+| `reviewer` | Effect |
+| --- | --- |
+| `"off"` (default) | No reviewer. |
+| `"advisory"` | Verdict and findings are shown in the output and stored on the task in the Review tab, never blocking. |
+| `"blocking"` | `changes_requested` with a **high** or **medium** finding counts as a failed attempt: Loop mode retries with the findings in the prompt, Single pass marks the task `failed`. Low-only findings and unreadable answers never block. |
+
+The reviewer's cost counts toward `runBudgetUsd`; set `reviewerModel` (e.g. `"haiku"`) to use a cheaper model. It needs branch isolation (a git repo), because it reviews the task's diff; elsewhere it is skipped with a warning.
 
 ## Archiving a change
 
@@ -102,6 +145,11 @@ All keys are optional and merged over these defaults:
 | `maxAttemptsPerTask` | Loop mode: attempts before a task is `blocked`.                                                                                                               |
 | `runBudgetUsd`       | Max USD per run. Each Claude call also gets `--max-budget-usd` set to the remaining budget.                                                                   |
 | `checkpointCommits`  | Only with `isolation: "none"`: when `true` and the repo is a git repo, `git add -A` + `git commit -m "ralph: <id> <title>"` after each passing task. (Branch mode always commits.) |
+| `editor`             | Command for **Open in… → Editor** (default `code`). Must be a plain command name such as `cursor`; no arguments or paths. |
+| `reviewer`           | `"off"` (default), `"advisory"` or `"blocking"`; see **Reviewer agent**. |
+| `reviewerModel`      | Model for the reviewer (default: the run's model). |
+| `terminal`           | `false` disables the built-in Terminal tab for this repo (default `true`). |
+| `worktreeSetup`      | Parallel agents: `"link"` (default) links `node_modules` into each worktree, `"none"`, or a setup command such as `"npm ci"`. |
 | `isolation`          | `"branch"` (default): run on a `ralph/<id>` branch with per-task commits and the Review tab. `"none"`: edit the working tree in place, with no undo.                       |
 | `validators`         | Commands that must exit 0. If omitted, detected from `package.json` scripts `typecheck`, `test`, `lint`, `build` (in that order) as `npm run <name>`. |
 

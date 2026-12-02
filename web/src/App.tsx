@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createApi, type Api, type WorkspaceInfo } from './api.js';
+import { OpenInMenu } from './components/OpenInMenu.js';
 import { RepoSwitcher } from './components/RepoSwitcher.js';
 import { HistoryScreen } from './screens/HistoryScreen.js';
 import { ImplementScreen } from './screens/ImplementScreen.js';
@@ -8,9 +9,10 @@ import { PlanScreen } from './screens/PlanScreen.js';
 import { ReviewScreen } from './screens/ReviewScreen.js';
 import { SettingsScreen } from './screens/SettingsScreen.js';
 import { SpecsScreen } from './screens/SpecsScreen.js';
+import { TerminalScreen } from './screens/TerminalScreen.js';
 import { ValidateScreen } from './screens/ValidateScreen.js';
 
-export const TABS = ['Overview', 'Plan', 'Implement', 'Review', 'Validate', 'History', 'Specs', 'Settings'] as const;
+export const TABS = ['Overview', 'Plan', 'Implement', 'Review', 'Validate', 'History', 'Specs', 'Settings', 'Terminal'] as const;
 export type Tab = (typeof TABS)[number];
 
 const TAB_ICONS: Record<Tab, string> = {
@@ -22,6 +24,7 @@ const TAB_ICONS: Record<Tab, string> = {
   History: '◷',
   Specs: '☰',
   Settings: '⚙',
+  Terminal: '⌨',
 };
 
 export function App({ api: injected }: { api?: Api }) {
@@ -99,6 +102,7 @@ export function App({ api: injected }: { api?: Api }) {
         {workspace && (
           <div className="workspace">
             <RepoSwitcher api={api} root={workspace.root} onOpened={opened} />
+            <OpenInMenu api={api} />
             {workspace.hasOpenSpec && (
               <label className="change-select">
                 <span>Change</span>
@@ -184,6 +188,8 @@ export function App({ api: injected }: { api?: Api }) {
                 api={api}
                 change={change}
                 attachRunId={attachFor('plan')}
+                root={workspace.root}
+                configuredModel={workspace.config.model}
                 onChangeCreated={(name) => {
                   void refresh(name);
                 }}
@@ -195,6 +201,8 @@ export function App({ api: injected }: { api?: Api }) {
                 change={change}
                 config={workspace.config}
                 attachRunId={attachFor('implement')}
+                root={workspace.root}
+                isolation={workspace.isolation}
                 onRunFinished={() => void refresh()}
               />
             </section>
@@ -203,6 +211,8 @@ export function App({ api: injected }: { api?: Api }) {
                 api={api}
                 reviewId={workspace.pendingReview?.id}
                 onChanged={() => void refresh()}
+                root={workspace.root}
+                configuredModel={workspace.config.model}
                 onRetryStarted={(runId) => {
                   setAttach({ id: runId, kind: 'implement' });
                   setTab('Implement');
@@ -220,6 +230,9 @@ export function App({ api: injected }: { api?: Api }) {
             </section>
             <section role="tabpanel" id="panel-Settings" aria-labelledby="tab-Settings" hidden={tab !== 'Settings'}>
               <SettingsScreen api={api} visible={tab === 'Settings'} onSaved={() => void refresh()} />
+            </section>
+            <section role="tabpanel" id="panel-Terminal" aria-labelledby="tab-Terminal" hidden={tab !== 'Terminal'}>
+              <TerminalScreen api={api} visible={tab === 'Terminal'} />
             </section>
           </main>
         </div>

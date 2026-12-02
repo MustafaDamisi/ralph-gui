@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api, ChangeInfo, RunMode, WorkspaceInfo } from '../api.js';
 import { ArchiveDialog } from '../components/ArchiveDialog.js';
+import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
 import { LogPanel } from '../components/LogPanel.js';
 import { useRun, type TaskRunStatus } from '../runState.js';
 
@@ -11,16 +12,23 @@ interface Props {
   change: string | undefined;
   config: WorkspaceInfo['config'];
   attachRunId?: string | undefined;
+  /** Workspace root, used to remember the model choice per repo. */
+  root?: string;
+  /** Effective isolation of the workspace; parallel agents need "branch". */
+  isolation?: 'branch' | 'none' | undefined;
   /** Called when a run finishes (the workspace may now have a pending review). */
   onRunFinished?: () => void;
 }
 
-export function ImplementScreen({ api, change, config, attachRunId, onRunFinished }: Props) {
+export function ImplementScreen({ api, change, config, attachRunId, onRunFinished, root = '', isolation = 'branch' }: Props) {
   const [details, setDetails] = useState<ChangeInfo>();
   const [loadError, setLoadError] = useState<string>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<RunMode>('single');
   const [archiving, setArchiving] = useState(false);
+  const [modelChoice, setModelChoice] = useModelChoice(root);
+  const [agents, setAgents] = useState(1);
+  const [show, setShow] = useState('all');
 
   const load = useCallback(
     async (keepSelection: boolean) => {
@@ -67,6 +75,13 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
       return next;
     });
 
+  // With more than one task in the output, tag lines with their task and allow filtering.
+  const tasksInLog = [...new Set(run.state.entries.map((e) => e.taskId).filter((id): id is string => id !== undefined))];
+  const outputLines =
+    tasksInLog.length > 1
+      ? run.state.entries.filter((e) => show === 'all' || e.taskId === show).map((e) => (e.taskId ? `[${e.taskId}] ${e.text}` : e.text))
+      : run.state.logs;
+
   let lastSection: string | undefined;
 
   return (
@@ -83,6 +98,18 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
             Loop until green
           </label>
         </fieldset>
+        <ModelPicker choice={modelChoice} onChange={setModelChoice} configured={config.model} disabled={run.running} />
+        <label className="agents" title={isolation === 'branch' ? 'Run several tasks at once, each in its own git worktree' : 'Parallel agents need git (branch isolation)'}>
+          <span>Agents</span>
+          <select value={isolation === 'branch' ? agents : 1} disabled={run.running || isolation !== 'branch'} onChange={(e) => setAgents(Number(e.target.value))}>
+            {[1, 2, 3, 4].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          {isolation !== 'branch' && <span className="muted">needs git</span>}
+        </label>
         <p className="hint muted">
           {mode === 'single'
             ? 'One Claude run per task, then validators once. No retries.'
@@ -93,7 +120,7 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
             type="button"
             className="primary"
             disabled={run.running || selectedIds.length === 0}
-            onClick={() => void run.start(() => api.startRun(change, selectedIds, mode))}
+            onClick={() => void run.start(() => api.startRun(change, selectedIds, mode, modelOf(modelChoice), isolation === 'branch' ? agents : 1))}
           >
             Run
           </button>
@@ -165,7 +192,22 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
             );
           })}
         </ul>
-        <LogPanel lines={run.state.logs} label="Claude output" />
+        <div className="output">
+          {tasksInLog.length > 1 && (
+            <label className="show-filter">
+              <span>Show</span>
+              <select value={show} onChange={(e) => setShow(e.target.value)}>
+                <option value="all">All</option>
+                {tasksInLog.map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <LogPanel lines={outputLines} label="Claude output" />
+        </div>
       </div>
     </div>
   );

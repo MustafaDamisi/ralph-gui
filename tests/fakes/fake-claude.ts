@@ -60,10 +60,10 @@ export interface SpawnCall {
 }
 
 /** A spawn function that plays a script; pass one script, or a function of the call index. */
-export function fakeSpawn(scripts: Script | ((call: number) => Script)): { spawn: SpawnFn; calls: SpawnCall[] } {
+export function fakeSpawn(scripts: Script | ((call: number, args: string[]) => Script)): { spawn: SpawnFn; calls: SpawnCall[] } {
   const calls: SpawnCall[] = [];
   const spawn: SpawnFn = (args, { cwd }) => {
-    const script = typeof scripts === 'function' ? scripts(calls.length) : scripts;
+    const script = typeof scripts === 'function' ? scripts(calls.length, args) : scripts;
     const child = createFakeChild();
     calls.push({ args, cwd, child });
     void (async () => {
@@ -79,7 +79,7 @@ export function fakeSpawn(scripts: Script | ((call: number) => Script)): { spawn
 }
 
 /** Same, shaped as the runner's `spawnClaude` dependency. */
-export function fakeSpawnClaude(scripts: Script | ((call: number) => Script)): { spawnClaude: SpawnClaudeFn; calls: SpawnCall[] } {
+export function fakeSpawnClaude(scripts: Script | ((call: number, args: string[]) => Script)): { spawnClaude: SpawnClaudeFn; calls: SpawnCall[] } {
   const { spawn, calls } = fakeSpawn(scripts);
   const spawnClaude: SpawnClaudeFn = (args, { cwd, onEvent }): ClaudeHandle => startClaude({ args, cwd, spawn, onEvent });
   return { spawnClaude, calls };
