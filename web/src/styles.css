@@ -469,3 +469,120 @@ textarea {
   color: var(--muted);
   padding: 24px 0;
 }
+
+.status-chip {
+  font-size: 12px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.status-chip.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.pill-pending {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.pill-accepted {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.pill-rejected {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+button.link {
+  background: none;
+  border: none;
+  padding: 6px 8px;
+  width: 100%;
+  text-align: left;
+}
+
+.review-task {
+  padding: 6px 0 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.review-task.current > .task-row {
+  background: var(--accent-soft);
+}
+
+.review-task .task-row {
+  grid-template-columns: auto 1fr auto;
+}
+
+.review-task .actions {
+  margin: 4px 8px 0;
+}
+
+.file-stats {
+  list-style: none;
+  margin: 2px 8px;
+  padding: 0;
+  font-size: 12px;
+}
+
+.plus {
+  color: var(--ok);
+}
+
+.minus {
+  color: var(--bad);
+}
+
+.retry {
+  margin: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.diff {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 8px 0;
+  max-height: 70vh;
+  overflow: auto;
+}
+
+.diff .line {
+  padding: 0 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.diff .add {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.diff .del {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.diff .hunk {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.diff .meta {
+  color: var(--muted);
+  font-weight: 600;
+}

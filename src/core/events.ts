@@ -14,13 +14,25 @@ interface Base {
 }
 
 export type RunEventBody =
-  | { type: 'run_started'; kind: RunKind; mode?: RunMode; change?: string; taskIds?: string[]; budgetUsd?: number; maxAttemptsPerTask?: number }
+  | {
+      type: 'run_started';
+      kind: RunKind;
+      mode?: RunMode;
+      change?: string;
+      taskIds?: string[];
+      budgetUsd?: number;
+      maxAttemptsPerTask?: number;
+      isolation?: 'branch' | 'none';
+      sessionId?: string;
+      branch?: string;
+      warning?: string;
+    }
   | { type: 'task_started'; taskId: string; title: string }
   | { type: 'attempt_started'; taskId?: string; attempt: number }
   | { type: 'log'; text: string; stream?: 'stdout' | 'stderr' | 'system'; taskId?: string }
   | { type: 'attempt_finished'; taskId?: string; attempt: number; costUsd: number; totalCostUsd: number; exitCode: number | null; isError: boolean }
   | { type: 'validator_result'; id: string; command: string; passed: boolean; output: string; durationMs: number; taskId?: string }
-  | { type: 'task_finished'; taskId: string; status: Exclude<TaskStatus, 'running'>; attempts: number }
+  | { type: 'task_finished'; taskId: string; status: Exclude<TaskStatus, 'running'>; attempts: number; commit?: string }
   | { type: 'run_finished'; status: Exclude<RunStatus, 'running'>; totalCostUsd: number; newChanges?: string[]; error?: string };
 
 export type RunEvent = RunEventBody & Base;

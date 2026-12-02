@@ -10,9 +10,11 @@ interface Props {
   change: string | undefined;
   config: WorkspaceInfo['config'];
   attachRunId?: string | undefined;
+  /** Called when a run finishes (the workspace may now have a pending review). */
+  onRunFinished?: () => void;
 }
 
-export function ImplementScreen({ api, change, config, attachRunId }: Props) {
+export function ImplementScreen({ api, change, config, attachRunId, onRunFinished }: Props) {
   const [details, setDetails] = useState<ChangeInfo>();
   const [loadError, setLoadError] = useState<string>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -34,7 +36,10 @@ export function ImplementScreen({ api, change, config, attachRunId }: Props) {
     [api, change],
   );
 
-  const run = useRun(api, () => void load(true));
+  const run = useRun(api, () => {
+    void load(true);
+    onRunFinished?.();
+  });
   const { attach } = run;
 
   useEffect(() => {

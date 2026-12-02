@@ -3,7 +3,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MAX_LOG_LINES, initialRunState, reduceRunEvent } from '../../web/src/runState.js';
 import { ImplementScreen } from '../../web/src/screens/ImplementScreen.js';
-import { DEMO_CHANGE, FakeEventSource, makeApi, workspace } from './helpers.js';
+import { DEMO_CHANGE, FakeEventSource, errorResponse, makeApi, workspace } from './helpers.js';
 
 afterEach(cleanup);
 
@@ -94,5 +94,21 @@ describe('Live output', () => {
     }
     expect(state.logs).toHaveLength(MAX_LOG_LINES);
     expect(state.logs.at(-1)).toBe(`line ${MAX_LOG_LINES + 49}`);
+  });
+});
+
+describe('Isolation status on the Implement tab', () => {
+  it('shows the server message when a run is refused for a dirty tree', async () => {
+    const message = 'The working tree has uncommitted changes (src/a.ts); commit or stash them first so every task can be undone.';
+    const { api } = makeApi({
+      'GET /api/changes/demo': DEMO_CHANGE,
+      'POST /api/runs': () => errorResponse(400, { error: message }),
+    });
+    render(<ImplementScreen api={api} change="demo" config={workspace().config} />);
+    await screen.findByTestId('task-1.1');
+    await userEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    expect(FakeEventSource.instances).toHaveLength(0);
   });
 });

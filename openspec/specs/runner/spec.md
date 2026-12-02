@@ -3,7 +3,7 @@
 ## Purpose
 Running Claude Code headless for implement runs (single pass and loop), with budget, stop, run logs and optional checkpoint commits.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -33,17 +33,21 @@ The system MUST parse Claude's stdout line by line as JSON. Lines with `type: "a
 - **THEN** a `log` event with "not json" is emitted and the run continues
 
 ### Requirement: Prompt contents
-The implement prompt MUST include: the change name, the task id/title/body, the paths of the change's `proposal.md` and spec deltas, the instruction "Do NOT edit checkboxes in tasks.md", and the list of validator commands. On a retry, it SHALL also include the failing validators' names and the last 4000 characters of their output.
+The implement prompt MUST include: the change name, the task id/title/body, the paths of the change's `proposal.md` and spec deltas, the instruction "Do NOT edit checkboxes in tasks.md", and the list of validator commands. On a retry, it SHALL also include the failing validators' names and the last 4000 characters of their output. When the run was started from a review retry, it SHALL include a `## Reviewer note` section with the note verbatim, on every attempt.
 
 #### Scenario: First attempt
 - **WHEN** the prompt for task 2.1 is built on attempt 1
 - **THEN** it contains "2.1", the task body, "Do NOT edit checkboxes in tasks.md" and each validator command
-- **AND** it does not contain "Previous attempt failed"
+- **AND** it does not contain "Previous attempt failed" or "Reviewer note"
 
 #### Scenario: Retry includes failures
 - **GIVEN** attempt 1 failed `test` with output ending in "Expected 3, got 2"
 - **WHEN** the attempt 2 prompt is built
 - **THEN** it contains "Previous attempt failed", "test" and "Expected 3, got 2"
+
+#### Scenario: Reviewer note
+- **WHEN** a prompt is built with `reviewerNote: "use a Map"`
+- **THEN** it contains "## Reviewer note" and "use a Map"
 
 ### Requirement: Single-pass mode
 In `single` mode, for each selected open task in order, the runner MUST run Claude once, restore checkboxes, then run all validators once. If all pass, it SHALL tick the task; otherwise it SHALL mark the task `failed` and continue to the next selected task. It SHALL NOT retry.
@@ -96,9 +100,14 @@ Every runner event MUST be appended as one JSON line to `<root>/.ralph/runs/<run
 - **THEN** the run's `.jsonl` file exists, every line parses as JSON, the first line is `run_started` and the last is `run_finished`
 
 ### Requirement: Optional checkpoint commits
-When `checkpointCommits` is true and the workspace is a git repo, the runner MUST run `git add -A` and `git commit -m "ralph: <task id> <title>"` after ticking a task. When false, it SHALL NOT run any git command.
+When `checkpointCommits` is true, isolation is `"none"`, and the workspace is a git repo, the runner MUST run `git add -A` and `git commit -m "ralph: <task id> <title>"` after ticking a task. When false, it SHALL NOT run any git command in `"none"` mode. In branch mode, `checkpointCommits` is ignored, because every passing task is always committed to the run branch (see isolation: One commit per passing task).
 
 #### Scenario: Off by default
-- **GIVEN** default config and an injected command runner spy
+- **GIVEN** default config with `isolation: "none"` and an injected command runner spy
 - **WHEN** a task passes
 - **THEN** the spy received no command starting with `git`
+
+#### Scenario: Ignored in branch mode
+- **GIVEN** branch mode and `checkpointCommits: false`
+- **WHEN** a task passes
+- **THEN** the run branch still gains exactly one commit for that task

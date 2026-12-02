@@ -26,9 +26,33 @@ export interface WorkspaceInfo {
     maxAttemptsPerTask: number;
     runBudgetUsd: number;
     checkpointCommits: boolean;
+    isolation: 'branch' | 'none';
     validators: ValidatorInfo[];
   };
   activeRun?: { id: string; kind: RunKind } | null;
+  /** Effective isolation: `none` when configured so or when the folder is not a git repo. */
+  isolation?: 'branch' | 'none';
+  pendingReview?: { id: string; branch: string; baseBranch: string } | null;
+}
+
+export type Decision = 'pending' | 'accepted' | 'rejected';
+
+export interface ReviewTaskInfo {
+  taskId: string;
+  title: string;
+  change: string;
+  commit: string;
+  decision: Decision;
+  files: Array<{ path: string; additions: number; deletions: number }>;
+}
+
+export interface ReviewInfo {
+  id: string;
+  branch: string;
+  baseBranch: string;
+  baseCommit: string;
+  status: 'pending' | 'merged' | 'discarded';
+  tasks: ReviewTaskInfo[];
 }
 
 export interface ChangeInfo {
@@ -74,6 +98,13 @@ export interface Api {
   stopRun(runId: string): Promise<void>;
   /** Streams a run's events; returns a function that closes the stream. Closes itself after run_finished. */
   subscribe(runId: string, onEvent: (event: RunEvent) => void): () => void;
+  getReview(id: string): Promise<ReviewInfo>;
+  getTaskDiff(id: string, taskId: string): Promise<string>;
+  acceptTask(id: string, taskId: string): Promise<ReviewInfo>;
+  rejectTask(id: string, taskId: string): Promise<ReviewInfo>;
+  retryTask(id: string, taskId: string, note: string, mode: RunMode): Promise<{ runId: string }>;
+  mergeReview(id: string): Promise<ReviewInfo>;
+  discardReview(id: string): Promise<ReviewInfo>;
 }
 
 export function createApi(deps: ApiDeps = {}): Api {
@@ -115,6 +146,15 @@ export function createApi(deps: ApiDeps = {}): Api {
     startPlan: (idea) => send('POST', '/api/plan', { idea }),
     startRun: (change, taskIds, mode) => send('POST', '/api/runs', { change, taskIds, mode }),
     startValidate: () => send('POST', '/api/validate'),
+    getReview: (id) => request<ReviewInfo>(`/api/reviews/${encodeURIComponent(id)}`),
+    getTaskDiff: async (id, taskId) =>
+      (await request<{ text: string }>(`/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/diff`)).text,
+    acceptTask: (id, taskId) => send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/accept`),
+    rejectTask: (id, taskId) => send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/reject`),
+    retryTask: (id, taskId, note, mode) =>
+      send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/retry`, { note, mode }),
+    mergeReview: (id) => send('POST', `/api/reviews/${encodeURIComponent(id)}/merge`),
+    discardReview: (id) => send('POST', `/api/reviews/${encodeURIComponent(id)}/discard`),
     stopRun: async (runId) => {
       await send('POST', `/api/runs/${encodeURIComponent(runId)}/stop`);
     },

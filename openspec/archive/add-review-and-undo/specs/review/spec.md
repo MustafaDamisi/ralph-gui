@@ -19,7 +19,7 @@ The system MUST return, for a task in a session, the list of changed files with 
 - **THEN** files equal `[{ path: "src/a.ts", additions: 1, deletions: 1 }, …tasks.md]` and the text contains `-a` and `+b`
 
 ### Requirement: Accept and reject
-Accepting a task MUST only record `decision: "accepted"`. Rejecting a task MUST `git revert --no-edit <commit>` on the run branch (the repo must be on that branch with a clean tree) and record `decision: "rejected"` with the revert commit. If the revert conflicts, the system SHALL run `git revert --abort`, leave the branch and session unchanged, and report a conflict naming the task.
+Accepting a task MUST only record `decision: "accepted"`. Rejecting a task MUST `git revert --no-edit <commit>` on the run branch (the repo must be on that branch with a clean tree) and record `decision: "rejected"` with the revert commit. Because neighbouring tasks tick adjacent lines of `tasks.md`, a conflict in the change's `tasks.md` alone SHALL be resolved automatically by keeping the current file with the rejected task un-ticked. Any other conflict SHALL run `git revert --abort`, leave the branch and session unchanged, and report a conflict naming the task.
 
 #### Scenario: Reject reverts
 - **GIVEN** a session with committed tasks 1.1 and 1.2 that touch different files

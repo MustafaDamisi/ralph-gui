@@ -1,0 +1,222 @@
+/**
+ * The only module that runs git. Always an argument array through `execFile` (no shell),
+ * with an injectable runner for tests.
+ */
+import { execFile } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export interface GitResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export type GitRunner = (args: string[], options: { cwd: string }) => Promise<GitResult>;
+
+export const defaultGitRunner: GitRunner = (args, { cwd }) =>
+  new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      { cwd, maxBuffer: 32 * 1024 * 1024, windowsHide: true, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      (err, stdout, stderr) => {
+        const errCode: unknown = err ? (err as { code?: unknown }).code : 0;
+        const code = typeof errCode === 'number' ? errCode : null; // a string code (ENOENT) means git never ran
+        resolve({ exitCode: code, stdout: stdout ?? '', stderr: stderr ?? (err ? err.message : '') });
+      },
+    );
+  });
+
+export class GitError extends Error {
+  override name = 'GitError';
+  constructor(
+    message: string,
+    readonly args: string[],
+    readonly stderr: string,
+  ) {
+    super(message);
+  }
+}
+
+export class GitConflictError extends GitError {
+  override name = 'GitConflictError';
+}
+
+/** Pathspec that keeps Ralph's own files (`.ralph/`) out of every add, diff and status. */
+export const EXCLUDE_RALPH = ':(exclude).ralph';
+
+export const FALLBACK_IDENTITY = ['-c', 'user.name=Ralph GUI', '-c', 'user.email=ralph-gui@localhost'];
+
+export interface FileStat {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+export function taskCommitMessage(id: string, title: string): string {
+  return `ralph: ${id} ${title}`.replace(/[\r\n]+/g, ' ').trim();
+}
+
+export function parseNumstat(text: string): FileStat[] {
+  return text
+    .split('\n')
+    .map((l) => l.replace(/\r$/, ''))
+    .filter((l) => l.trim() !== '')
+    .map((line) => {
+      const [add = '0', del = '0', ...rest] = line.split('\t');
+      return { path: rest.join('\t'), additions: Number(add) || 0, deletions: Number(del) || 0 };
+    });
+}
+
+export type Git = ReturnType<typeof createGit>;
+
+export function createGit(cwd: string, run: GitRunner = defaultGitRunner) {
+  const exec = (args: string[]): Promise<GitResult> => run(args, { cwd });
+
+  const must = async (args: string[]): Promise<string> => {
+    const res = await exec(args);
+    if (res.exitCode !== 0) {
+      const detail = (res.stderr || res.stdout).trim();
+      throw new GitError(`git ${args.filter((a) => !a.startsWith('user.')).join(' ')} failed${detail ? `: ${detail}` : ''}`, args, res.stderr);
+    }
+    return res.stdout;
+  };
+
+  let identity: string[] | undefined;
+  const identityArgs = async (): Promise<string[]> => {
+    if (identity === undefined) {
+      const res = await exec(['config', 'user.email']);
+      identity = res.exitCode === 0 && res.stdout.trim() !== '' ? [] : FALLBACK_IDENTITY;
+    }
+    return identity;
+  };
+
+  const refExists = async (ref: string): Promise<boolean> => (await exec(['rev-parse', '-q', '--verify', ref])).exitCode === 0;
+
+  return {
+    async isRepo(): Promise<boolean> {
+      const res = await exec(['rev-parse', '--is-inside-work-tree']);
+      return res.exitCode === 0 && res.stdout.trim() === 'true';
+    },
+
+    hasCommits: (): Promise<boolean> => refExists('HEAD'),
+
+    /** Branch name, or undefined when HEAD is detached. */
+    async currentBranch(): Promise<string | undefined> {
+      const res = await exec(['symbolic-ref', '-q', '--short', 'HEAD']);
+      return res.exitCode === 0 ? res.stdout.trim() : undefined;
+    },
+
+    /** Path of `cwd` relative to the repo's top folder, with a trailing slash ('' at the top). */
+    async prefix(): Promise<string> {
+      return (await must(['rev-parse', '--show-prefix'])).trim();
+    },
+
+    async headCommit(): Promise<string> {
+      return (await must(['rev-parse', 'HEAD'])).trim();
+    },
+
+    /** Changed or untracked paths anywhere in the repo, except under `.ralph/`. */
+    async dirtyPaths(): Promise<string[]> {
+      const out = await must(['status', '--porcelain', '-z', '--untracked-files=all', '--', ':(top)', EXCLUDE_RALPH]);
+      return out
+        .split('\0')
+        .filter((e) => e.length > 3)
+        .map((e) => e.slice(3));
+    },
+
+    async createBranch(name: string): Promise<void> {
+      await must(['checkout', '-q', '-b', name]);
+    },
+
+    async checkout(name: string): Promise<void> {
+      await must(['checkout', '-q', name]);
+    },
+
+    async branchExists(name: string): Promise<boolean> {
+      return refExists(`refs/heads/${name}`);
+    },
+
+    /** Commits every change except `.ralph/` (hooks skipped: validators are the gate); returns the hash. */
+    async commitAll(subject: string, body?: string): Promise<string> {
+      await must(['add', '-A', '--', '.', EXCLUDE_RALPH]);
+      const message = body === undefined ? ['-m', subject] : ['-m', subject, '-m', body];
+      await must([...(await identityArgs()), 'commit', '-q', '--no-verify', '--allow-empty', ...message]);
+      return (await must(['rev-parse', 'HEAD'])).trim();
+    },
+
+    /** One task commit: `ralph: <id> <title>` plus Ralph-Session / Ralph-Task trailers. */
+    async commitTask(id: string, title: string, sessionId: string): Promise<string> {
+      return this.commitAll(taskCommitMessage(id, title), `Ralph-Session: ${sessionId}\nRalph-Task: ${id}`);
+    },
+
+    /** Puts the working tree back to `commit`, removing untracked files except ignored ones and `.ralph/`. */
+    async resetHard(commit: string): Promise<void> {
+      await must(['reset', '-q', '--hard', commit]);
+      await must(['clean', '-fdq', '-e', '.ralph']);
+    },
+
+    async numstat(commit: string): Promise<FileStat[]> {
+      return parseNumstat(await must(['diff', '--numstat', '--no-color', `${commit}^`, commit, '--', '.', EXCLUDE_RALPH]));
+    },
+
+    async diff(commit: string): Promise<string> {
+      return must(['diff', '--no-color', '--no-ext-diff', `${commit}^`, commit, '--', '.', EXCLUDE_RALPH]);
+    },
+
+    /**
+     * Reverts a commit and returns the revert commit. If the only conflicting file is `resolver.path`
+     * (relative to cwd), it is resolved by writing `resolver.fix(<HEAD version>)`. Any other conflict
+     * aborts the revert (branch unchanged) and throws GitConflictError.
+     */
+    async revert(commit: string, resolver?: { path: string; fix: (ours: string) => string }): Promise<string> {
+      const id = await identityArgs();
+      const args = [...id, 'revert', '--no-edit', commit];
+      const res = await exec(args);
+      if (res.exitCode === 0) return (await must(['rev-parse', 'HEAD'])).trim();
+      if (!(await refExists('REVERT_HEAD'))) {
+        throw new GitError(`git revert failed: ${(res.stderr || res.stdout).trim()}`, args, res.stderr);
+      }
+      const conflicts = (await must(['diff', '--name-only', '--diff-filter=U', '--relative']))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (resolver && conflicts.length === 1 && conflicts[0] === resolver.path) {
+        try {
+          const ours = await must(['show', `HEAD:./${resolver.path}`]);
+          await writeFile(path.join(cwd, ...resolver.path.split('/')), resolver.fix(ours), 'utf8');
+          await must(['add', '--', resolver.path]);
+          await must([...id, '-c', 'core.editor=true', 'revert', '--continue']);
+          return (await must(['rev-parse', 'HEAD'])).trim();
+        } catch (err) {
+          await exec(['revert', '--abort']);
+          throw err;
+        }
+      }
+      await exec(['revert', '--abort']);
+      throw new GitConflictError(
+        `Reverting ${commit.slice(0, 8)} conflicts with later changes in ${conflicts.join(', ') || 'the working tree'}`,
+        args,
+        res.stderr,
+      );
+    },
+
+    /** `merge --no-ff`; on conflict aborts and throws GitConflictError. */
+    async merge(branch: string, message: string): Promise<void> {
+      const args = [...(await identityArgs()), 'merge', '--no-ff', '--no-edit', '-m', message, branch];
+      const res = await exec(args);
+      if (res.exitCode !== 0) {
+        if (await refExists('MERGE_HEAD')) {
+          await exec(['merge', '--abort']);
+          throw new GitConflictError(`Merging ${branch} conflicts with the base branch`, args, res.stderr);
+        }
+        throw new GitError(`git merge failed: ${(res.stderr || res.stdout).trim()}`, args, res.stderr);
+      }
+    },
+
+    async deleteBranch(name: string): Promise<void> {
+      await must(['branch', '-q', '-D', name]);
+    },
+  };
+}

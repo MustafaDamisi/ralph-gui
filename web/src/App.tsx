@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createApi, type Api, type WorkspaceInfo } from './api.js';
 import { ImplementScreen } from './screens/ImplementScreen.js';
 import { PlanScreen } from './screens/PlanScreen.js';
+import { ReviewScreen } from './screens/ReviewScreen.js';
 import { ValidateScreen } from './screens/ValidateScreen.js';
 
-export const TABS = ['Plan', 'Implement', 'Validate'] as const;
+export const TABS = ['Plan', 'Implement', 'Review', 'Validate'] as const;
 export type Tab = (typeof TABS)[number];
 
 export function App({ api: injected }: { api?: Api }) {
@@ -14,8 +15,8 @@ export function App({ api: injected }: { api?: Api }) {
   const [change, setChange] = useState<string>();
   const [tab, setTab] = useState<Tab>('Implement');
   const [initializing, setInitializing] = useState(false);
-  // An already-active run found on first load (e.g. after a page refresh) is re-attached once.
-  const [initialRun, setInitialRun] = useState<WorkspaceInfo['activeRun']>(null);
+  // A run to show live: one already active on first load (page refresh), or a retry started from Review.
+  const [attach, setAttach] = useState<WorkspaceInfo['activeRun']>(null);
 
   const refresh = useCallback(
     async (select?: string) => {
@@ -42,7 +43,7 @@ export function App({ api: injected }: { api?: Api }) {
       if (!ws) return;
       if (ws.changes.length === 0) setTab('Plan');
       if (ws.activeRun) {
-        setInitialRun(ws.activeRun);
+        setAttach(ws.activeRun);
         setTab(ws.activeRun.kind === 'plan' ? 'Plan' : ws.activeRun.kind === 'validate' ? 'Validate' : 'Implement');
       }
     });
@@ -61,7 +62,7 @@ export function App({ api: injected }: { api?: Api }) {
   }
 
   const attachFor = (kind: 'plan' | 'implement' | 'validate'): string | undefined =>
-    initialRun && initialRun.kind === kind ? initialRun.id : undefined;
+    attach && attach.kind === kind ? attach.id : undefined;
 
   return (
     <div className="app">
@@ -89,6 +90,16 @@ export function App({ api: injected }: { api?: Api }) {
                   ))}
                 </select>
               </label>
+            )}
+            {workspace.pendingReview && (
+              <span className="status-chip" title="Changes are on a review branch until you merge them">
+                On branch <code>{workspace.pendingReview.branch}</code> · review pending
+              </span>
+            )}
+            {workspace.hasOpenSpec && workspace.isolation === 'none' && (
+              <span className="status-chip warn" title="Use a git repository with isolation &quot;branch&quot; to review and revert each task">
+                No undo: changes are made in place
+              </span>
             )}
           </div>
         )}
@@ -141,7 +152,24 @@ export function App({ api: injected }: { api?: Api }) {
               />
             </section>
             <section role="tabpanel" id="panel-Implement" aria-labelledby="tab-Implement" hidden={tab !== 'Implement'}>
-              <ImplementScreen api={api} change={change} config={workspace.config} attachRunId={attachFor('implement')} />
+              <ImplementScreen
+                api={api}
+                change={change}
+                config={workspace.config}
+                attachRunId={attachFor('implement')}
+                onRunFinished={() => void refresh()}
+              />
+            </section>
+            <section role="tabpanel" id="panel-Review" aria-labelledby="tab-Review" hidden={tab !== 'Review'}>
+              <ReviewScreen
+                api={api}
+                reviewId={workspace.pendingReview?.id}
+                onChanged={() => void refresh()}
+                onRetryStarted={(runId) => {
+                  setAttach({ id: runId, kind: 'implement' });
+                  setTab('Implement');
+                }}
+              />
             </section>
             <section role="tabpanel" id="panel-Validate" aria-labelledby="tab-Validate" hidden={tab !== 'Validate'}>
               <ValidateScreen api={api} validators={workspace.config.validators} attachRunId={attachFor('validate')} />

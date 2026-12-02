@@ -16,8 +16,13 @@ export interface RalphConfig {
   runBudgetUsd: number;
   /** Commit after each task that passes its validators. */
   checkpointCommits: boolean;
+  /** `branch`: each run works on a `ralph/<id>` branch with per-task commits. `none`: edit in place. */
+  isolation: Isolation;
   validators: Validator[];
 }
+
+export type Isolation = 'branch' | 'none';
+export const ISOLATION_MODES: readonly Isolation[] = ['branch', 'none'];
 
 export type BaseConfig = Omit<RalphConfig, 'validators'>;
 
@@ -38,6 +43,7 @@ export const DEFAULT_CONFIG: Readonly<BaseConfig> = {
   maxAttemptsPerTask: 5,
   runBudgetUsd: 5,
   checkpointCommits: false,
+  isolation: 'branch',
 };
 
 export const VALIDATOR_SCRIPTS = ['typecheck', 'test', 'lint', 'build'] as const;
@@ -115,6 +121,12 @@ export function mergeConfig(raw: unknown, detected: Validator[]): RalphConfig {
   if ('checkpointCommits' in raw) {
     if (typeof raw.checkpointCommits !== 'boolean') throw new ConfigError('checkpointCommits must be true or false');
     config.checkpointCommits = raw.checkpointCommits;
+  }
+  if ('isolation' in raw) {
+    if (!ISOLATION_MODES.includes(raw.isolation as Isolation)) {
+      throw new ConfigError(`isolation must be "branch" or "none" (got ${JSON.stringify(raw.isolation)})`);
+    }
+    config.isolation = raw.isolation as Isolation;
   }
   if ('validators' in raw) {
     if (!isValidatorList(raw.validators)) throw new ConfigError('validators must be an array of { id, command }');

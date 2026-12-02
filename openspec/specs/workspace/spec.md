@@ -3,7 +3,7 @@
 ## Purpose
 Opening a target repository, initializing OpenSpec in it, loading its `.ralph/config.json` with safe defaults, and detecting validators.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -39,12 +39,12 @@ The system MUST expose `initOpenSpec(root)` that creates `openspec/specs/`, `ope
 - **THEN** `openspec/project.md` still contains exactly "custom"
 
 ### Requirement: Repo config with safe defaults
-The system MUST load `<root>/.ralph/config.json` if present and merge it over defaults: `allowedTools` = `["Read","Edit","Write","Glob","Grep","Bash(npm run *)","Bash(npm test*)","Bash(npx vitest *)"]`, `model` = unset, `maxAttemptsPerTask` = 5, `runBudgetUsd` = 5, `checkpointCommits` = false, `validators` = auto-detected. A config whose `permissionMode` is `"bypassPermissions"` SHALL be rejected.
+The system MUST load `<root>/.ralph/config.json` if present and merge it over defaults: `allowedTools` = `["Read","Edit","Write","Glob","Grep","Bash(npm run *)","Bash(npm test*)","Bash(npx vitest *)"]`, `model` = unset, `maxAttemptsPerTask` = 5, `runBudgetUsd` = 5, `checkpointCommits` = false, `isolation` = `"branch"`, `validators` = auto-detected. A config whose `permissionMode` is `"bypassPermissions"` SHALL be rejected. An `isolation` value other than `"branch"` or `"none"` SHALL be rejected.
 
 #### Scenario: Defaults without config
 - **GIVEN** no `.ralph/config.json`
 - **WHEN** config is loaded
-- **THEN** `maxAttemptsPerTask` is 5, `runBudgetUsd` is 5, `checkpointCommits` is false, and `allowedTools` contains "Edit" and "Bash(npm run *)"
+- **THEN** `maxAttemptsPerTask` is 5, `runBudgetUsd` is 5, `checkpointCommits` is false, `isolation` is `"branch"`, and `allowedTools` contains "Edit" and "Bash(npm run *)"
 
 #### Scenario: Override
 - **GIVEN** `.ralph/config.json` is `{"maxAttemptsPerTask": 2}`
@@ -55,6 +55,11 @@ The system MUST load `<root>/.ralph/config.json` if present and merge it over de
 - **GIVEN** `.ralph/config.json` is `{"permissionMode": "bypassPermissions"}`
 - **WHEN** config is loaded
 - **THEN** it throws an error mentioning "bypassPermissions"
+
+#### Scenario: Bad isolation refused
+- **GIVEN** `.ralph/config.json` is `{"isolation": "worktree"}`
+- **WHEN** config is loaded
+- **THEN** it throws an error mentioning "isolation"
 
 ### Requirement: Validator detection
 When `validators` is not configured, the system MUST create one validator for each of the `package.json` scripts `typecheck`, `test`, `lint`, `build` that exists, in that order, each running `npm run <name>`. With no `package.json`, the list SHALL be empty.

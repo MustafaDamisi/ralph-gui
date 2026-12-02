@@ -23,6 +23,8 @@ export interface ImplementPromptInput {
   validators: Validator[];
   /** Failing validators from the previous attempt, for retries in loop mode. */
   previousFailure?: ValidatorFailure[];
+  /** Note from a human reviewer when a task is retried from the Review tab. Included on every attempt. */
+  reviewerNote?: string;
 }
 
 /** Keeps the last `limit` characters, which is where test failures usually are. */
@@ -32,7 +34,7 @@ export function tail(text: string, limit = FAILURE_OUTPUT_LIMIT): string {
 }
 
 export function buildImplementPrompt(input: ImplementPromptInput): string {
-  const { change, task, specPaths, validators, previousFailure } = input;
+  const { change, task, specPaths, validators, previousFailure, reviewerNote } = input;
   const parts: string[] = [];
   parts.push(
     `You are implementing one task of the OpenSpec change "${change}" in this repository.`,
@@ -59,6 +61,14 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
   } else {
     parts.push('These commands must all exit 0 when you are done. Run them yourself before finishing:');
     for (const v of validators) parts.push(`- ${v.id}: \`${v.command}\``);
+  }
+  if (reviewerNote && reviewerNote.trim() !== '') {
+    parts.push(
+      '',
+      '## Reviewer note',
+      'A previous version of this task was rejected in review. Follow this note from the reviewer:',
+      reviewerNote,
+    );
   }
   if (previousFailure && previousFailure.length > 0) {
     parts.push('', '## Previous attempt failed', 'Fix these failures. Validator output (last part):');

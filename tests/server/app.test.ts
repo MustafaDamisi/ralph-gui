@@ -122,14 +122,14 @@ describe('Run endpoints', () => {
     const { post, app, claude } = await setup({ hang: true }, { kill: (child) => (child as unknown as { exit(c: number): void }).exit(1) });
     const first = await post('/api/runs', { change: 'demo', taskIds: ['1.1'], mode: 'single' });
     expect(first.status).toBe(202);
-    await vi.waitFor(() => expect(claude.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(claude.calls).toHaveLength(1), { timeout: 15_000, interval: 50 });
     expect((await post('/api/runs', { change: 'demo', taskIds: ['1.2'], mode: 'single' })).status).toBe(409);
     expect((await post('/api/validate')).status).toBe(409);
     expect((await post('/api/plan', { idea: 'x' })).status).toBe(409);
 
     const { runId } = (await first.json()) as { runId: string };
     expect((await post(`/api/runs/${runId}/stop`)).status).toBe(200);
-    await vi.waitFor(() => expect(app.state.activeRun).toBeUndefined());
+    await vi.waitFor(() => expect(app.state.activeRun).toBeUndefined(), { timeout: 15_000, interval: 50 });
     expect(app.state.runs.get(runId)?.status).toBe('stopped');
   });
 

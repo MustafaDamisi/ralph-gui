@@ -13,6 +13,8 @@ describe('App shell', () => {
     expect(await screen.findByRole('tab', { name: 'Plan' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Implement' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Validate' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Review' })).toBeTruthy();
+    expect(screen.getAllByRole('tab')).toHaveLength(4);
     expect(screen.getByText('/repos/demo')).toBeTruthy();
     expect((screen.getByRole('combobox', { name: 'Change' }) as HTMLSelectElement).value).toBe('demo');
     expect(screen.queryByRole('button', { name: 'Initialize OpenSpec' })).toBeNull();

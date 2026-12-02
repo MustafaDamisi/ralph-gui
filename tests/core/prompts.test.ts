@@ -23,6 +23,13 @@ describe('Prompt contents', () => {
     expect(prompt).toContain('Do NOT edit checkboxes in tasks.md');
     for (const v of validators) expect(prompt).toContain(v.command);
     expect(prompt).not.toContain('Previous attempt failed');
+    expect(prompt).not.toContain('Reviewer note');
+  });
+
+  it('Reviewer note', () => {
+    const prompt = buildImplementPrompt({ change: 'c', task, specPaths: [], validators, reviewerNote: 'use a Map' });
+    expect(prompt).toContain('## Reviewer note');
+    expect(prompt).toContain('use a Map');
   });
 
   it('Retry includes failures (last 4000 chars)', () => {

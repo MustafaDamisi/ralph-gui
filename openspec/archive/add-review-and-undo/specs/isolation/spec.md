@@ -16,13 +16,18 @@ The system MUST run git only through `src/core/git.ts`, which SHALL call `git` w
 - **THEN** the commit succeeds and its author email is `ralph-gui@localhost`
 
 ### Requirement: Branch isolation preconditions
-When `isolation` is `"branch"` and the root is a git repository, starting an implement run MUST fail with a clear error (no files changed, no branch created) if: the working tree has changes outside `.ralph/` (per `git status --porcelain`), HEAD is detached, or the repository has no commits.
+When `isolation` is `"branch"` and the root is a git repository, starting an implement run MUST fail with a clear error (no files changed, no branch created) if: the working tree has changes outside `.ralph/` and outside the selected change's folder `openspec/changes/<change>/` (per `git status --porcelain`), HEAD is detached, or the repository has no commits. Uncommitted changes inside the selected change's folder (typically a fresh plan) SHALL be allowed and committed on the run branch as `ralph: plan <change>` before the first task; that commit is not a review task.
 
 #### Scenario: Dirty tree refused
 - **GIVEN** a temp git repo with an uncommitted change to `src/a.ts`
 - **WHEN** an implement run is started
 - **THEN** it fails with a message containing "commit or stash"
 - **AND** `git branch --list "ralph/*"` is empty and `src/a.ts` is unchanged
+
+#### Scenario: Fresh plan is allowed
+- **GIVEN** a clean repo plus an uncommitted `openspec/changes/demo/` folder (the selected change)
+- **WHEN** an implement run on `demo` starts
+- **THEN** the preconditions pass and the run branch's first commit is `ralph: plan demo`, containing only files under `openspec/changes/demo/`
 
 #### Scenario: Run logs don't count as dirty
 - **GIVEN** a clean temp git repo whose only untracked files are under `.ralph/`

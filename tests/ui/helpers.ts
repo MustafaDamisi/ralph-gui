@@ -39,6 +39,7 @@ export function workspace(overrides: Partial<WorkspaceInfo> = {}): WorkspaceInfo
       maxAttemptsPerTask: 5,
       runBudgetUsd: 5,
       checkpointCommits: false,
+      isolation: 'branch',
       validators: [
         { id: 'test', command: 'npm run test' },
         { id: 'lint', command: 'npm run lint' },
@@ -63,13 +64,17 @@ export const DEMO_CHANGE: ChangeInfo = {
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-/** A fetch mock that routes by method + path. */
+/** An error response for a mocked route. */
+export const errorResponse = (status: number, body: unknown): Response => json(body, status);
+
+/** A fetch mock that routes by method + path. A route may return a Response to control the status. */
 export function mockFetch(routes: Record<string, unknown | ((init?: RequestInit) => unknown)>) {
   return vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? 'GET'} ${url}`;
     if (!(key in routes)) return json({ error: `no mock for ${key}` }, 404);
     const route = routes[key];
-    return json(typeof route === 'function' ? (route as (init?: RequestInit) => unknown)(init) : route);
+    const value = typeof route === 'function' ? (route as (init?: RequestInit) => unknown)(init) : route;
+    return value instanceof Response ? value : json(value);
   });
 }
 

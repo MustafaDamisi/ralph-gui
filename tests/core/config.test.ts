@@ -9,6 +9,7 @@ describe('loadConfig', () => {
     expect(config.runBudgetUsd).toBe(5);
     expect(config.checkpointCommits).toBe(false);
     expect(config.model).toBeUndefined();
+    expect(config.isolation).toBe('branch');
     expect(config.allowedTools).toContain('Edit');
     expect(config.allowedTools).toContain('Bash(npm run *)');
     expect(config.allowedTools).toEqual([
@@ -35,6 +36,14 @@ describe('loadConfig', () => {
     const dir = await tempDir();
     await writeTree(dir, { '.ralph/config.json': '{"permissionMode": "bypassPermissions"}' });
     await expect(loadConfig(dir)).rejects.toThrow(/bypassPermissions/);
+  });
+
+  it('Bad isolation refused', async () => {
+    const dir = await tempDir();
+    await writeTree(dir, { '.ralph/config.json': '{"isolation": "worktree"}' });
+    await expect(loadConfig(dir)).rejects.toThrow(/isolation/);
+    await writeTree(dir, { '.ralph/config.json': '{"isolation": "none"}' });
+    expect((await loadConfig(dir)).isolation).toBe('none');
   });
 
   it('rejects malformed values and invalid JSON', async () => {

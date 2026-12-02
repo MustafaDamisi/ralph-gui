@@ -4,6 +4,7 @@ A local web app for running the **OpenSpec + Ralph** workflow (Plan → Implemen
 
 - **Plan**: describe an idea; Claude writes `openspec/changes/<name>/` (proposal, spec deltas, `tasks.md`). Review and edit the files in the browser.
 - **Implement**: pick tasks from `tasks.md` and run them in **Single pass** or **Loop until green** mode, with live Claude output and a Stop button.
+- **Review**: every passing task is one commit on a `ralph/<id>` branch. Read each diff, then Accept, Reject (revert) or Retry with a note, and Merge into your branch when you're done.
 - **Validate**: run the repo's validators (typecheck / test / lint / build) and see pass/fail with output.
 
 `tasks.md` is the only task list. Ralph GUI, not Claude, ticks a checkbox, and only after the validators pass.
@@ -42,6 +43,23 @@ Tasks run in file order, one Claude process at a time. After every attempt, any 
 
 The run also stops when the summed cost (`total_cost_usd` from each Claude result) reaches `runBudgetUsd` (status `budget_exceeded`), or when you press **Stop**, which kills the Claude process tree (`taskkill /T /F` on Windows).
 
+## Review and undo
+
+In a git repository (the default `"isolation": "branch"`), nothing Claude does reaches your branch until you approve it.
+
+1. **Start from a clean tree.** An implement run refuses to start if there are uncommitted changes, with the message "commit or stash them first". Two exceptions: `.ralph/` (run logs and review state) and the selected change's own folder `openspec/changes/<change>/`. A freshly written plan is committed first on the run branch as `ralph: plan <change>`. Detached HEAD and repos with no commits are refused too.
+2. **Run branch.** The run creates `ralph/<id>` from your current branch and stays on it afterwards, so you can also look at the changes in your editor. Later implement runs started while you're on that branch add to the same review.
+3. **One commit per task.** A task that passes its validators is committed as `ralph: <id> <title>`, together with its `tasks.md` tick. A task that fails, is blocked or is stopped is rolled back (`git reset --hard` + `git clean -fd`) to the last good commit, so the next task starts clean. Ignored files such as `node_modules/` and the `.ralph/` folder are never touched.
+4. **Review tab.** For each task you get its files with `+/−` counts and a colored diff:
+   - **Accept** keeps the commit.
+   - **Reject** reverts it on the run branch. If a later task changed the same lines, the reject is refused; reject the later task first. Conflicts that are only about `tasks.md` checkboxes are resolved automatically.
+   - **Retry with note** reverts the task and runs it again (Single pass or Loop) with your note added to Claude's prompt.
+5. **Finish.** **Merge into `<base>`** becomes available when every task is accepted or rejected. It merges with `--no-ff` and deletes the run branch; on a merge conflict it aborts and tells you. **Discard run** checks out the base branch and deletes the run branch, as if the run never happened.
+
+Commits on the run branch use `--no-verify`, because the configured validators are already the gate and pre-commit hooks (lint-staged etc.) would slow every task down. The final merge into your branch runs hooks normally. If git has no `user.email`, run-branch commits use `Ralph GUI <ralph-gui@localhost>`.
+
+Set `"isolation": "none"` (or use a folder that isn't a git repo) to edit in place, as before. The header then shows **"No undo: changes are made in place"**.
+
 ## Configuration: `<repo>/.ralph/config.json`
 
 All keys are optional and merged over these defaults:
@@ -53,6 +71,7 @@ All keys are optional and merged over these defaults:
   "maxAttemptsPerTask": 5,
   "runBudgetUsd": 5,
   "checkpointCommits": false,
+  "isolation": "branch",
   "validators": [{ "id": "test", "command": "npm run test" }]
 }
 ```
@@ -63,10 +82,11 @@ All keys are optional and merged over these defaults:
 | `model`              | Passed as `--model` when set (e.g. `"sonnet"`).                                                                                                               |
 | `maxAttemptsPerTask` | Loop mode: attempts before a task is `blocked`.                                                                                                               |
 | `runBudgetUsd`       | Max USD per run. Each Claude call also gets `--max-budget-usd` set to the remaining budget.                                                                   |
-| `checkpointCommits`  | When `true` and the repo is a git repo: `git add -A` + `git commit -m "ralph: <id> <title>"` after each passing task.                                         |
+| `checkpointCommits`  | Only with `isolation: "none"`: when `true` and the repo is a git repo, `git add -A` + `git commit -m "ralph: <id> <title>"` after each passing task. (Branch mode always commits.) |
+| `isolation`          | `"branch"` (default): run on a `ralph/<id>` branch with per-task commits and the Review tab. `"none"`: edit the working tree in place, with no undo.                       |
 | `validators`         | Commands that must exit 0. If omitted, detected from `package.json` scripts `typecheck`, `test`, `lint`, `build` (in that order) as `npm run <name>`. |
 
-Every run is logged as JSON lines to `<repo>/.ralph/runs/<runId>.jsonl` (add `.ralph/runs` to the target repo's `.gitignore`).
+Every run is logged as JSON lines to `<repo>/.ralph/runs/<runId>.jsonl`, and review state lives in `<repo>/.ralph/reviews/`. Ralph never commits `.ralph/`, but add `.ralph/runs` and `.ralph/reviews` to the target repo's `.gitignore` to keep `git status` tidy.
 
 ## Safety defaults
 
@@ -74,6 +94,7 @@ Every run is logged as JSON lines to `<repo>/.ralph/runs/<runId>.jsonl` (add `.r
 - The default shell access is limited to `npm run *`, `npm test*` and `npx vitest *`.
 - The server binds to `127.0.0.1` only, rejects requests whose `Host` isn't `127.0.0.1:<port>` / `localhost:<port>` (DNS-rebinding protection) and rejects cross-origin writes.
 - File writes from the UI are confined to `openspec/changes/<name>/`.
+- In git repos, each task is an isolated commit on a review branch; failed work is rolled back, and nothing reaches your branch until you merge it. Git always runs with an argument list, never through a shell.
 - Budget and attempt limits plus the Stop button bound the cost of every run.
 
 ## Development

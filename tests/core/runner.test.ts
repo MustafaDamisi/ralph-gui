@@ -178,7 +178,7 @@ describe('Budget and stop', () => {
     const d = deps({ hang: true }, [true], { kill: (child) => killed.push(child) });
     const runner = createRunner({ root, config: config(), change: 'demo', taskIds: ['1.1', '1.2'], mode: 'loop', deps: d.deps });
     const done = runner.start();
-    await vi.waitFor(() => expect(d.claude.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(d.claude.calls).toHaveLength(1), { timeout: 15_000, interval: 50 });
     runner.stop();
     expect(await done).toBe('stopped');
     expect(killed).toEqual([d.claude.calls[0]!.child]);
@@ -222,7 +222,7 @@ describe('Optional checkpoint commits', () => {
   it('Off by default: no git command', async () => {
     const root = await repo();
     const d = deps(ok, [true]);
-    const runner = createRunner({ root, config: config(), change: 'demo', taskIds: ['1.1'], mode: 'single', deps: d.deps });
+    const runner = createRunner({ root, config: config({ isolation: 'none' }), change: 'demo', taskIds: ['1.1'], mode: 'single', deps: d.deps });
     await runner.start();
     expect(runner.getTaskStatus('1.1')).toBe('done');
     expect(d.validators.commands.some((c) => c.startsWith('git'))).toBe(false);
@@ -231,7 +231,7 @@ describe('Optional checkpoint commits', () => {
   it('On: git add -A and commit with the task id and title', async () => {
     const root = await repo();
     const d = deps(ok, [true]);
-    const runner = createRunner({ root, config: config({ checkpointCommits: true }), change: 'demo', taskIds: ['1.1'], mode: 'single', deps: d.deps });
+    const runner = createRunner({ root, config: config({ checkpointCommits: true, isolation: 'none' }), change: 'demo', taskIds: ['1.1'], mode: 'single', deps: d.deps });
     await runner.start();
     expect(d.validators.commands).toContain('git add -A');
     expect(d.validators.commands).toContain('git commit -m "ralph: 1.1 First task"');
