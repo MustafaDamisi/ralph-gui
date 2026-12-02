@@ -1,0 +1,99 @@
+import { appendFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+
+export type RunKind = 'implement' | 'plan' | 'validate';
+export type RunMode = 'single' | 'loop';
+export type TaskStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped';
+export type RunStatus = 'running' | 'completed' | 'failed' | 'blocked' | 'budget_exceeded' | 'stopped' | 'error';
+
+interface Base {
+  runId: string;
+  /** Sequence number within the run, starting at 0 (also used as the SSE id). */
+  seq: number;
+  ts: string;
+}
+
+export type RunEventBody =
+  | { type: 'run_started'; kind: RunKind; mode?: RunMode; change?: string; taskIds?: string[]; budgetUsd?: number; maxAttemptsPerTask?: number }
+  | { type: 'task_started'; taskId: string; title: string }
+  | { type: 'attempt_started'; taskId?: string; attempt: number }
+  | { type: 'log'; text: string; stream?: 'stdout' | 'stderr' | 'system'; taskId?: string }
+  | { type: 'attempt_finished'; taskId?: string; attempt: number; costUsd: number; totalCostUsd: number; exitCode: number | null; isError: boolean }
+  | { type: 'validator_result'; id: string; command: string; passed: boolean; output: string; durationMs: number; taskId?: string }
+  | { type: 'task_finished'; taskId: string; status: Exclude<TaskStatus, 'running'>; attempts: number }
+  | { type: 'run_finished'; status: Exclude<RunStatus, 'running'>; totalCostUsd: number; newChanges?: string[]; error?: string };
+
+export type RunEvent = RunEventBody & Base;
+
+export type Listener = (event: RunEvent) => void;
+
+export function runLogPath(root: string, runId: string): string {
+  return path.join(root, '.ralph', 'runs', `${runId}.jsonl`);
+}
+
+export function makeRunId(now: number): string {
+  const stamp = new Date(now).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return `${stamp}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Records a run's events: appends each one as a JSON line to `.ralph/runs/<id>.jsonl`,
+ * keeps them in memory for late subscribers, and fans them out to live listeners.
+ */
+export class EventLog {
+  readonly events: RunEvent[] = [];
+  private readonly listeners = new Set<Listener>();
+  private readonly file: string;
+
+  constructor(
+    root: string,
+    readonly runId: string,
+    private readonly now: () => number,
+  ) {
+    this.file = runLogPath(root, runId);
+    mkdirSync(path.dirname(this.file), { recursive: true });
+  }
+
+  emit(body: RunEventBody): RunEvent {
+    const event = { ...body, runId: this.runId, seq: this.events.length, ts: new Date(this.now()).toISOString() } as RunEvent;
+    this.events.push(event);
+    try {
+      appendFileSync(this.file, `${JSON.stringify(event)}\n`, 'utf8');
+    } catch {
+      // A failing log write must never break the run itself.
+    }
+    for (const fn of this.listeners) {
+      try {
+        fn(event);
+      } catch {
+        // ignore listener errors
+      }
+    }
+    return event;
+  }
+
+  /**
+   * Subscribes to events. With `replayFrom`, past events with `seq >= replayFrom` are delivered
+   * synchronously first, so nothing is missed or duplicated between replay and live delivery.
+   */
+  subscribe(fn: Listener, replayFrom?: number): () => void {
+    if (replayFrom !== undefined) {
+      for (const e of this.events) if (e.seq >= replayFrom) fn(e);
+    }
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+}
+
+/** Common surface of implement, plan and validate runs. */
+export interface Run {
+  readonly id: string;
+  readonly kind: RunKind;
+  readonly status: RunStatus;
+  readonly events: readonly RunEvent[];
+  start(): Promise<RunStatus>;
+  stop(): void;
+  subscribe(fn: Listener, replayFrom?: number): () => void;
+}

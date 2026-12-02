@@ -1,0 +1,99 @@
+# runner (delta for build-ralph-gui)
+
+## ADDED Requirements
+
+### Requirement: Claude invocation
+The system MUST build the Claude CLI arguments as: `-p <prompt> --output-format stream-json --verbose --permission-mode acceptEdits --allowedTools <each configured tool>`, plus `--model <model>` when configured and `--max-budget-usd <remaining run budget>` always. The process SHALL run with `cwd` set to the workspace root. Only `src/core/claude.ts` MAY spawn the process, and it SHALL accept an injected spawn function.
+
+#### Scenario: Args built from config
+- **GIVEN** config with `allowedTools: ["Read","Edit"]`, `model: "sonnet"` and a remaining budget of 3.5
+- **WHEN** the args are built for prompt "P"
+- **THEN** they equal `["-p","P","--output-format","stream-json","--verbose","--permission-mode","acceptEdits","--allowedTools","Read","Edit","--model","sonnet","--max-budget-usd","3.5"]`
+
+#### Scenario: Never bypasses permissions
+- **WHEN** args are built for any valid config
+- **THEN** they never contain "bypassPermissions" or "--dangerously-skip-permissions"
+
+### Requirement: Stream parsing
+The system MUST parse Claude's stdout line by line as JSON. Lines with `type: "assistant"` SHALL emit `log` events with the text content. A line with `type: "result"` SHALL emit a `result` event carrying `total_cost_usd` (default 0) and `is_error`. Lines that are not valid JSON SHALL emit `log` events with the raw text and SHALL NOT crash the run.
+
+#### Scenario: Cost captured
+- **GIVEN** a fake process that prints an assistant line with text "hi" and then `{"type":"result","total_cost_usd":0.42,"is_error":false}`
+- **WHEN** the attempt finishes
+- **THEN** a `log` event with "hi" was emitted and the attempt cost is 0.42
+
+#### Scenario: Garbage line
+- **GIVEN** the fake process prints `not json`
+- **WHEN** it is parsed
+- **THEN** a `log` event with "not json" is emitted and the run continues
+
+### Requirement: Prompt contents
+The implement prompt MUST include: the change name, the task id/title/body, the paths of the change's `proposal.md` and spec deltas, the instruction "Do NOT edit checkboxes in tasks.md", and the list of validator commands. On a retry, it SHALL also include the failing validators' names and the last 4000 characters of their output.
+
+#### Scenario: First attempt
+- **WHEN** the prompt for task 2.1 is built on attempt 1
+- **THEN** it contains "2.1", the task body, "Do NOT edit checkboxes in tasks.md" and each validator command
+- **AND** it does not contain "Previous attempt failed"
+
+#### Scenario: Retry includes failures
+- **GIVEN** attempt 1 failed `test` with output ending in "Expected 3, got 2"
+- **WHEN** the attempt 2 prompt is built
+- **THEN** it contains "Previous attempt failed", "test" and "Expected 3, got 2"
+
+### Requirement: Single-pass mode
+In `single` mode, for each selected open task in order, the runner MUST run Claude once, restore checkboxes, then run all validators once. If all pass, it SHALL tick the task; otherwise it SHALL mark the task `failed` and continue to the next selected task. It SHALL NOT retry.
+
+#### Scenario: One attempt only
+- **GIVEN** a fake Claude and a validator that always fails
+- **WHEN** a single-pass run on one task finishes
+- **THEN** Claude was spawned exactly once, the task status is `failed`, and its checkbox is still open
+
+#### Scenario: Pass ticks the box
+- **GIVEN** validators that pass
+- **WHEN** a single-pass run on task 1.2 finishes
+- **THEN** task 1.2 is `done` and `tasks.md` shows `- [x] 1.2`
+
+### Requirement: Loop mode
+In `loop` mode, for each selected open task in order, the runner MUST repeat (Claude attempt → restore checkboxes → validators) until all validators pass (then tick the task and move on) or attempts reach `maxAttemptsPerTask` (then mark it `blocked` and stop the whole run). Tasks SHALL run in file order, and later tasks SHALL NOT start while an earlier selected task is blocked.
+
+#### Scenario: Passes on third attempt
+- **GIVEN** `maxAttemptsPerTask` 5 and a validator that fails twice, then passes
+- **WHEN** a loop run on one task finishes
+- **THEN** Claude was spawned 3 times and the task is `done`
+
+#### Scenario: Blocked stops the run
+- **GIVEN** `maxAttemptsPerTask` 2, tasks 1.1 and 1.2 selected, and a validator that always fails
+- **WHEN** the loop run finishes
+- **THEN** 1.1 is `blocked` after 2 attempts, 1.2 was never attempted, and the run status is `blocked`
+
+### Requirement: Budget and stop
+The runner MUST add each attempt's cost to a run total and SHALL stop with status `budget_exceeded` before starting an attempt when the total is ≥ `runBudgetUsd`. A `stop()` call MUST kill the running Claude process tree (on win32 via `taskkill /PID <pid> /T /F`), skip remaining work, and end with status `stopped`.
+
+#### Scenario: Budget reached
+- **GIVEN** `runBudgetUsd` 1 and a fake Claude reporting cost 0.6 per attempt with always-failing validators in loop mode
+- **WHEN** the run finishes
+- **THEN** Claude was spawned exactly 2 times and the run status is `budget_exceeded`
+
+#### Scenario: User stop
+- **GIVEN** a fake Claude that never exits
+- **WHEN** `stop()` is called during the attempt
+- **THEN** the kill function was called with that process, and the run status is `stopped`
+
+#### Scenario: Windows kill command
+- **WHEN** the kill command is chosen for pid 123 on platform `win32`
+- **THEN** it is `taskkill` with args `["/PID","123","/T","/F"]`
+
+### Requirement: Run log
+Every runner event MUST be appended as one JSON line to `<root>/.ralph/runs/<runId>.jsonl`, and the runner SHALL emit the same events to subscribers. Event types SHALL include `run_started`, `task_started`, `attempt_started`, `log`, `validator_result`, `task_finished` and `run_finished`.
+
+#### Scenario: Log file written
+- **WHEN** a single-pass run on one task finishes
+- **THEN** the run's `.jsonl` file exists, every line parses as JSON, the first line is `run_started` and the last is `run_finished`
+
+### Requirement: Optional checkpoint commits
+When `checkpointCommits` is true and the workspace is a git repo, the runner MUST run `git add -A` and `git commit -m "ralph: <task id> <title>"` after ticking a task. When false, it SHALL NOT run any git command.
+
+#### Scenario: Off by default
+- **GIVEN** default config and an injected command runner spy
+- **WHEN** a task passes
+- **THEN** the spy received no command starting with `git`

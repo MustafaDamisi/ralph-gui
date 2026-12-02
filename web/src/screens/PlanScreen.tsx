@@ -1,0 +1,64 @@
+import { useEffect, useState } from 'react';
+import type { Api } from '../api.js';
+import { ChangeFiles } from '../components/ChangeFiles.js';
+import { LogPanel } from '../components/LogPanel.js';
+import { useRun } from '../runState.js';
+
+interface Props {
+  api: Api;
+  change: string | undefined;
+  onChangeCreated: (name: string) => void;
+  attachRunId?: string | undefined;
+}
+
+export function PlanScreen({ api, change, onChangeCreated, attachRunId }: Props) {
+  const [idea, setIdea] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
+  const run = useRun(api, (finished) => {
+    const created = finished.newChanges?.[0];
+    if (created) onChangeCreated(created);
+    setReloadKey((k) => k + 1);
+  });
+  const { attach } = run;
+
+  useEffect(() => {
+    if (attachRunId) attach(attachRunId);
+  }, [attachRunId, attach]);
+
+  const finished = run.state.finished;
+
+  return (
+    <div className="screen plan">
+      <div className="card">
+        <label className="field">
+          <span>Idea</span>
+          <textarea
+            value={idea}
+            onChange={(e) => setIdea(e.target.value)}
+            rows={5}
+            placeholder="Describe the change: what should it do, for whom, and how will we know it works?"
+            disabled={run.running}
+          />
+        </label>
+        <div className="actions">
+          <button type="button" className="primary" disabled={run.running || idea.trim() === ''} onClick={() => void run.start(() => api.startPlan(idea))}>
+            Create plan
+          </button>
+          {run.running && (
+            <button type="button" className="danger" onClick={() => void run.stop()}>
+              Stop
+            </button>
+          )}
+          <span className="muted">Claude gets file tools only (no shell) and writes to openspec/changes/.</span>
+        </div>
+        {run.error && <p className="error">{run.error}</p>}
+        {finished && finished.status === 'completed' && finished.newChanges && finished.newChanges.length > 0 && (
+          <p className="ok">Created {finished.newChanges.join(', ')}. Review and edit the files below, then go to Implement.</p>
+        )}
+        {finished && finished.status !== 'completed' && <p className="error">Plan run {finished.status.replace('_', ' ')}.</p>}
+      </div>
+      {(run.running || run.state.logs.length > 0) && <LogPanel lines={run.state.logs} label="Claude output" />}
+      {change && <ChangeFiles api={api} change={change} reloadKey={reloadKey} />}
+    </div>
+  );
+}
