@@ -37,9 +37,20 @@ followed by indented detail lines, for example:
     ## 1. Setup
     - [ ] 1.1 Add the parser module
       - **Implementation:** what to change and where.
+      - **Files:** src/parser.ts, tests/parser.test.ts
+      - **Test plan:** which command to run and what it must assert.
+    - [ ] 1.2 Use the parser in the CLI
+      - **Implementation:** what to change and where.
+      - **Files:** src/cli.ts, tests/cli.test.ts
+      - **After:** 1.1
       - **Test plan:** which command to run and what it must assert.
 
 Numbers are dotted (1.1, 1.2, 2.1, ...). Never write a checkbox without a number.
+
+Scheduling hints (tasks may run in parallel, so these matter):
+- **Files:** every file the task will create or change, comma-separated; use a folder ending in "/" for many files in one folder. Tasks whose files overlap never run at the same time.
+- **After:** the ids of tasks that must be finished first (for example the task that writes the tests other tasks must pass). Leave the line out when there are none.
+- Prefer splitting work so that tasks touch different files.
 
 ## Output
 When done, reply with a short summary of the files you created.

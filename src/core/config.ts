@@ -28,6 +28,8 @@ export interface RalphConfig {
   terminal: boolean;
   /** Parallel agents: "link" node_modules, "none", or a setup command run in each worktree. */
   worktreeSetup: string;
+  /** Parallel agents: landing conflicts a task may resolve before it ends `conflict` (separate from attempts). */
+  maxConflictRetries: number;
   validators: Validator[];
 }
 
@@ -60,6 +62,7 @@ export const DEFAULT_CONFIG: Readonly<BaseConfig> = {
   reviewer: 'off',
   terminal: true,
   worktreeSetup: 'link',
+  maxConflictRetries: 3,
 };
 
 export const VALIDATOR_SCRIPTS = ['typecheck', 'test', 'lint', 'build'] as const;
@@ -146,6 +149,11 @@ export function mergeConfig(raw: unknown, detected: Validator[]): RalphConfig {
     if (!isValidModelId(raw.reviewerModel)) throw new ConfigError('reviewerModel must be a model id such as "haiku"');
     config.reviewerModel = raw.reviewerModel;
   }
+  if ('maxConflictRetries' in raw) {
+    const n = raw.maxConflictRetries;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 10) throw new ConfigError('maxConflictRetries must be an integer from 0 to 10');
+    config.maxConflictRetries = n;
+  }
   if ('worktreeSetup' in raw) {
     if (typeof raw.worktreeSetup !== 'string' || raw.worktreeSetup.trim() === '') {
       throw new ConfigError('worktreeSetup must be "link", "none" or a setup command such as "npm ci"');
@@ -210,7 +218,7 @@ export async function loadConfig(root: string): Promise<RalphConfig> {
 }
 
 /** The settings a user may write to `.ralph/config.json`. Anything else is rejected as a likely typo. */
-export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'terminal', 'worktreeSetup', 'validators'] as const;
+export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'validators'] as const;
 
 /** Model ids accepted for runs: Claude Code aliases (opus, sonnet, haiku) or full ids. */
 export function isValidModelId(model: unknown): model is string {

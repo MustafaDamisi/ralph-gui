@@ -4,7 +4,8 @@ import type { RalphConfig } from './config.js';
 import { buildClaudeArgs, killClaude, startClaude, type ClaudeChild, type ClaudeEvent, type ClaudeHandle, type ClaudeResult } from './claude.js';
 import { contextPaths, tasksPath } from './change.js';
 import { EventLog, makeRunId, type Listener, type Run, type RunEvent, type RunEventBody, type RunMode, type RunStatus, type TaskStatus } from './events.js';
-import { buildImplementPrompt, type ValidatorFailure } from './prompts.js';
+import { buildConflictPrompt, buildImplementPrompt, type ValidatorFailure } from './prompts.js';
+import { dependencyProblems, failedDependency, nextEligible } from './scheduler.js';
 import { parseTasks, restoreCheckboxes, setTaskDone, type Task } from './tasks-file.js';
 import { defaultExec, runValidators, type ExecFn } from './validators.js';
 import { createGit, defaultGitRunner, GitConflictError, type Git, type GitRunner } from './git.js';
@@ -54,7 +55,8 @@ interface TaskEnv {
   /** Commit the reviewer diffs against. */
   diffBase: () => string | undefined;
   /** Makes passed work permanent; 'conflict' when it cannot land on the run branch. */
-  land: (verdict?: ReviewVerdict) => Promise<{ commit?: string } | 'conflict'>;
+  /** Makes passed work permanent; on a landing conflict returns the task's own commit for resolution. */
+  land: (verdict?: ReviewVerdict) => Promise<{ commit?: string } | { conflict: string }>;
   dispose: () => Promise<void>;
   /** Sequential: an unsuccessful task resets the repo to the last good commit. */
   rollbackOnFailure: boolean;
@@ -263,10 +265,17 @@ export class ImplementRun extends BaseRun {
     await writeFile(this.tasksFile(cwd), text, 'utf8');
   }
 
-  private async finishTask(task: Task, status: Exclude<TaskStatus, 'running'>, attempts: number, commit?: string, rollback = true): Promise<void> {
+  private async finishTask(
+    task: Task,
+    status: Exclude<TaskStatus, 'running'>,
+    attempts: number,
+    commit?: string,
+    rollback = true,
+    conflicts = 0,
+  ): Promise<void> {
     if (status !== 'done' && rollback) await this.rollback(task);
     this.taskStatus.set(task.id, status);
-    this.emit({ type: 'task_finished', taskId: task.id, status, attempts, ...(commit ? { commit } : {}) });
+    this.emit({ type: 'task_finished', taskId: task.id, status, attempts, ...(commit ? { commit } : {}), ...(conflicts > 0 ? { conflicts } : {}) });
   }
 
   /** Branch mode: discard everything since the last good commit (ignored files and .ralph/ are kept). */
@@ -349,7 +358,7 @@ export class ImplementRun extends BaseRun {
           try {
             await this.git.cherryPick(wtCommit);
           } catch (err) {
-            if (err instanceof GitConflictError) return 'conflict' as const;
+            if (err instanceof GitConflictError) return { conflict: wtCommit };
             throw err;
           }
           await this.writeTasks(setTaskDone(await this.readTasks(), task.id, true));
@@ -388,10 +397,13 @@ export class ImplementRun extends BaseRun {
     }
 
     let attempt = 0;
+    let conflicts = 0;
     let previousFailure: ValidatorFailure[] | undefined;
     let reviewerFindings: string | undefined;
+    /** Set while the next Claude call resolves a landing conflict; that call is not an attempt unless it fails. */
+    let resolving: { files: string[] } | undefined;
     const end = async (status: Exclude<TaskStatus, 'running'>, commit?: string): Promise<TaskResult> => {
-      await this.finishTask(task, status, attempt, commit, env.rollbackOnFailure);
+      await this.finishTask(task, status, attempt, commit, env.rollbackOnFailure, conflicts);
       await env.dispose().catch(() => undefined);
       return { status };
     };
@@ -403,21 +415,26 @@ export class ImplementRun extends BaseRun {
           await end('stopped');
           return { status: 'stopped', budget: true };
         }
-        attempt += 1;
-        this.emit({ type: 'attempt_started', taskId: task.id, attempt });
+        const resolution = resolving;
+        resolving = undefined;
+        if (!resolution) attempt += 1;
+        this.emit({ type: 'attempt_started', taskId: task.id, attempt: Math.max(attempt, 1) });
 
         const before = await this.readTasks(env.cwd);
-        const prompt = buildImplementPrompt({
-          change,
-          task: { id: task.id, title: task.title, body: task.body },
-          specPaths,
-          validators: config.validators,
-          ...(previousFailure ? { previousFailure } : {}),
-          ...(reviewerNote ? { reviewerNote } : {}),
-          ...(reviewerFindings ? { reviewerFindings } : {}),
-        });
+        const prompt = resolution
+          ? buildConflictPrompt({ change, task: { id: task.id, title: task.title, body: task.body }, files: resolution.files, specPaths, validators: config.validators })
+          : buildImplementPrompt({
+              change,
+              task: { id: task.id, title: task.title, body: task.body },
+              specPaths,
+              validators: config.validators,
+              ...(previousFailure ? { previousFailure } : {}),
+              ...(reviewerNote ? { reviewerNote } : {}),
+              ...(reviewerFindings ? { reviewerFindings } : {}),
+            });
+        const cleanReapply = resolution !== undefined && resolution.files.length === 0;
         const args = buildClaudeArgs(prompt, { allowedTools: config.allowedTools, ...(model ? { model } : {}) }, budgetShare(config.runBudgetUsd - this.totalCostUsd));
-        const outcome = await this.runClaudeAttempt(args, task.id, attempt, { cwd: env.cwd });
+        const outcome = cleanReapply ? { exitCode: 0, costUsd: 0, isError: false } : await this.runClaudeAttempt(args, task.id, Math.max(attempt, 1), { cwd: env.cwd });
 
         // Only the runner decides which boxes are ticked.
         const after = await this.readTasks(env.cwd);
@@ -428,55 +445,73 @@ export class ImplementRun extends BaseRun {
         }
         if (this.stopped || outcome === undefined) return await end('stopped');
 
-        const results = await runValidators(config.validators, {
-          cwd: env.cwd,
-          exec: this.deps.exec,
-          now: this.deps.now,
-          signal: this.signal,
-          onResult: (r) => this.emit({ type: 'validator_result', ...r, taskId: task.id }),
-        });
-        if (this.stopped) return await end('stopped');
+        // A resolution that leaves conflict markers behind must never be validated or landed.
+        let failures: ValidatorFailure[] = [];
+        if (resolution && resolution.files.length > 0) {
+          const marked = await env.git.filesWithConflictMarkers(resolution.files);
+          if (marked.length > 0) {
+            failures = [{ id: 'conflict-markers', output: `Conflict markers (<<<<<<<, =======, >>>>>>>) are still present in: ${marked.join(', ')}` }];
+          }
+        }
 
-        const failures = results.filter((r) => !r.passed);
         let verdict: ReviewVerdict | undefined;
         let reviewBlocked = false;
-        if (failures.length === 0 && config.reviewer !== 'off') {
-          const gate = await this.runReviewer(task, change, attempt, specPaths, model, env, budgetShare);
-          if (gate === 'stopped') return await end('stopped');
-          if (gate === 'budget') {
-            this.emit({ type: 'log', text: `Run budget of $${config.runBudgetUsd} reached before the review ($${round(this.totalCostUsd)} spent).`, stream: 'system' });
-            await end('stopped');
-            return { status: 'stopped', budget: true };
-          }
-          if (gate !== 'skipped') {
-            verdict = gate;
-            reviewBlocked = config.reviewer === 'blocking' && blocks(gate);
+        if (failures.length === 0) {
+          const results = await runValidators(config.validators, {
+            cwd: env.cwd,
+            exec: this.deps.exec,
+            now: this.deps.now,
+            signal: this.signal,
+            onResult: (r) => this.emit({ type: 'validator_result', ...r, taskId: task.id }),
+          });
+          if (this.stopped) return await end('stopped');
+          failures = results.filter((r) => !r.passed).map((f) => ({ id: f.id, command: f.command, output: f.output }));
+
+          if (failures.length === 0 && config.reviewer !== 'off') {
+            const gate = await this.runReviewer(task, change, Math.max(attempt, 1), specPaths, model, env, budgetShare);
+            if (gate === 'stopped') return await end('stopped');
+            if (gate === 'budget') {
+              this.emit({ type: 'log', text: `Run budget of $${config.runBudgetUsd} reached before the review ($${round(this.totalCostUsd)} spent).`, stream: 'system' });
+              await end('stopped');
+              return { status: 'stopped', budget: true };
+            }
+            if (gate !== 'skipped') {
+              verdict = gate;
+              reviewBlocked = config.reviewer === 'blocking' && blocks(gate);
+            }
           }
         }
 
         if (failures.length === 0 && !reviewBlocked) {
           const landed = await env.land(verdict);
-          if (landed !== 'conflict') return await end('done', landed.commit);
+          if (!('conflict' in landed)) return await end('done', landed.commit);
+
+          // A landing conflict is contention, not the task's fault: it uses the conflict budget, not attempts.
+          conflicts += 1;
           this.emit({ type: 'log', text: `Task ${task.id} conflicts with tasks that landed meanwhile.`, stream: 'system', taskId: task.id });
-          if (mode === 'single') return await end('conflict');
-          if (attempt >= config.maxAttemptsPerTask) return await this.blockTask(task, attempt, end);
-          // Retry from the newer HEAD in a fresh worktree.
+          if (conflicts > config.maxConflictRetries) return await end('conflict');
           await env.dispose().catch(() => undefined);
           try {
             env = await makeEnv();
+            const files = await env.git.cherryPickNoCommit(landed.conflict);
+            this.emit({ type: 'conflict_retry', taskId: task.id, retry: conflicts, max: config.maxConflictRetries, files });
+            // With no conflicted files the old work applied cleanly on the newer code: re-validate without Claude.
+            resolving = { files };
           } catch (err) {
             this.emit({ type: 'log', text: (err as Error).message, stream: 'stderr', taskId: task.id });
-            await this.finishTask(task, 'failed', attempt, undefined, false);
-            return { status: 'failed' };
+            await this.finishTask(task, 'conflict', attempt, undefined, false, conflicts);
+            return { status: 'conflict' };
           }
-          previousFailure = [{ id: 'landing', output: 'Your previous result conflicted with other tasks that were merged meanwhile. The files now include their changes; redo this task on top of them.' }];
+          previousFailure = undefined;
           reviewerFindings = undefined;
           continue;
         }
 
+        // A failed resolution becomes a regular failed attempt.
+        if (resolution) attempt += 1;
         if (mode === 'single') return await end('failed');
         if (attempt >= config.maxAttemptsPerTask) return await this.blockTask(task, attempt, end);
-        previousFailure = failures.map((f) => ({ id: f.id, command: f.command, output: f.output }));
+        previousFailure = failures;
         reviewerFindings = reviewBlocked && verdict ? formatFindings(verdict) : undefined;
       }
     } catch (err) {
@@ -505,7 +540,7 @@ export class ImplementRun extends BaseRun {
       budgetUsd: config.runBudgetUsd,
       maxAttemptsPerTask: config.maxAttemptsPerTask,
       ...(model ? { model } : {}),
-      ...(agents > 1 ? { agents } : {}),
+      agents,
     };
 
     try {
@@ -546,47 +581,96 @@ export class ImplementRun extends BaseRun {
     };
     let anyFailed = false;
 
+    // Dependencies (After: hints) and finished tasks, shared by both modes.
+    const queued = new Set(queue.map((t) => t.id));
+    const finished = new Map<string, string>();
+    const problems = dependencyProblems(queue, all);
+    if (problems.unknown.length > 0) {
+      this.emit({ type: 'log', text: `Ignoring unknown task ids in After: hints: ${problems.unknown.join(', ')}`, stream: 'system' });
+    }
+    if (problems.unselectedOpen.length > 0) {
+      this.emit({ type: 'log', text: `Treating dependencies that are not part of this run as satisfied: ${problems.unselectedOpen.join(', ')}`, stream: 'system' });
+    }
+    for (const cycle of problems.cycles) {
+      this.emit({ type: 'log', text: `Error: tasks ${cycle.join(', ')} depend on each other (After: cycle); skipping them.`, stream: 'stderr' });
+      for (const id of cycle) {
+        const task = queue.find((t) => t.id === id)!;
+        await this.finishTask(task, 'skipped', 0, undefined, false);
+        finished.set(id, 'skipped');
+        anyFailed = true;
+      }
+    }
+    /** Ends tasks whose queued dependency finished unsuccessfully. */
+    const skipFailedDependents = async (): Promise<void> => {
+      for (let changed = true; changed; ) {
+        changed = false;
+        for (const task of queue) {
+          if (finished.has(task.id) || this.taskStatus.get(task.id) === 'running') continue;
+          const dep = failedDependency(task, finished, queued);
+          if (dep === undefined) continue;
+          this.emit({ type: 'log', text: `Skipping ${task.id}: it depends on ${dep}, which ended ${finished.get(dep)}.`, stream: 'system', taskId: task.id });
+          await this.finishTask(task, 'skipped', 0, undefined, false);
+          finished.set(task.id, 'skipped');
+          anyFailed = true;
+          changed = true;
+        }
+      }
+    };
+
     if (agents <= 1) {
-      for (const task of queue) {
+      for (;;) {
         if (this.stopped) break;
+        await skipFailedDependents();
+        const { task } = nextEligible(queue, [], finished, queued);
+        if (!task) break;
         const r = await this.runTask(task, ctx, async () => this.sequentialEnv(task, change));
+        finished.set(task.id, r.status);
         if (r.budget) return { status: 'budget_exceeded' };
         if (r.status === 'stopped') return { status: 'stopped' };
         if (r.status === 'blocked') return { status: 'blocked' };
-        if (r.status === 'failed' || r.status === 'conflict') anyFailed = true;
+        if (r.status !== 'done') anyFailed = true;
       }
       if (this.stopped) return { status: 'stopped' };
       return { status: anyFailed ? 'failed' : 'completed' };
     }
 
-    // Parallel: up to `agents` tasks at once, started in file order.
+    // Parallel: up to `agents` tasks at once; the first eligible task in file order starts whenever an agent is free.
     await removeRunWorktrees(this.root, undefined, this.deps.git).catch(() => undefined);
     let halt: Exclude<RunStatus, 'running'> | undefined;
     let firstError: unknown;
+    const announcedWaiting = new Set<string>();
     try {
-      const running = new Set<Promise<void>>();
-      let next = 0;
-      const fill = (): void => {
-        while (halt === undefined && !this.stopped && running.size < agents && next < queue.length) {
-          const task = queue[next++]!;
-          const p: Promise<void> = this.runTask(task, ctx, () => this.parallelEnv(task, change))
+      const running = new Map<string, { task: Task; promise: Promise<void> }>();
+      const fill = async (): Promise<void> => {
+        await skipFailedDependents();
+        while (halt === undefined && !this.stopped && running.size < agents) {
+          const { task, waiting } = nextEligible(queue, [...running.values()].map((r) => r.task), finished, queued);
+          for (const w of waiting) {
+            if (announcedWaiting.has(w.taskId)) continue;
+            announcedWaiting.add(w.taskId);
+            this.emit({ type: 'task_waiting', taskId: w.taskId, reason: w.reason });
+          }
+          if (!task) break;
+          const promise: Promise<void> = this.runTask(task, ctx, () => this.parallelEnv(task, change))
             .then((r) => {
+              finished.set(task.id, r.status);
               if (r.budget) halt ??= 'budget_exceeded';
               else if (r.status === 'blocked') halt ??= 'blocked';
-              else if (r.status === 'failed' || r.status === 'conflict') anyFailed = true;
+              else if (r.status !== 'done') anyFailed = true;
             })
             .catch((err: unknown) => {
+              finished.set(task.id, 'failed');
               firstError ??= err;
               halt ??= 'error';
             })
-            .finally(() => running.delete(p));
-          running.add(p);
+            .finally(() => running.delete(task.id));
+          running.set(task.id, { task, promise });
         }
       };
-      fill();
+      await fill();
       while (running.size > 0) {
-        await Promise.race(running);
-        fill();
+        await Promise.race([...running.values()].map((r) => r.promise));
+        await fill();
       }
     } finally {
       await removeRunWorktrees(this.root, this.id, this.deps.git).catch(() => undefined);

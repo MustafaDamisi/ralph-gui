@@ -93,11 +93,22 @@ Set **Agents** on the Implement screen to 2-4 to run that many selected tasks at
 
 - **Isolation:** each task gets its own git worktree under `~/.ralph-gui/worktrees/...` (outside your repo), created from the run branch when the task starts. Claude and the validators run there, so agents never touch each other's files. Retries after failing validators continue in the same worktree.
 - **Dependencies:** `worktreeSetup` in `.ralph/config.json`. `"link"` (default) links your repo's `node_modules` into each worktree (a junction on Windows; it is never committed, and removing a worktree never touches your real `node_modules`). `"none"` does nothing, and any other string is a setup command run in each worktree, e.g. `"npm ci"`.
-- **Landing:** a finished task is cherry-picked onto the run branch, one at a time, then its `tasks.md` tick is added, so you still get exactly one commit per task in the Review tab. If it conflicts with a task that landed first, Loop mode retries it in a fresh worktree from the newer state, and Single pass marks it `conflict`.
+- **Scheduling hints:** tasks can say which files they touch and which tasks they need first. The Plan step writes these for you:
+
+  ```markdown
+  - [ ] 2.1 Style the hero
+    - **Implementation:** …
+    - **Files:** site/styles.css, site/index.html
+    - **After:** 1.1
+  ```
+
+  Two tasks whose `Files:` overlap (same path, or a folder ending in `/` that contains the other) never run at the same time, and a later independent task starts ahead of one that is waiting. A task with `After:` starts only when those tasks are done; if one of them fails, it ends `skipped` without spending anything. Tasks without hints run in parallel as before. The task list shows `waiting` (hover for the reason) and a "Running: n of N agents" counter.
+- **Landing:** a finished task is cherry-picked onto the run branch, one at a time, then its `tasks.md` tick is added, so you still get exactly one commit per task in the Review tab.
+- **Conflicts:** if a task conflicts with one that landed first, Ralph puts its earlier work on top of the newer code and asks Claude to resolve only the conflicting files ("Resolving conflict for 1.2 (retry 1 of 3)"), instead of redoing the task. Conflicts do **not** use up attempts; they have their own limit, `maxConflictRetries` (default 3). A task that runs out ends `conflict`, which never stops the run. Leftover conflict markers are never committed.
 - **Limits:** one shared run budget (each call gets at most `remaining / agents`), a blocked task stops new tasks from starting, and **Stop** stops every agent.
 - **Output:** with several tasks running, each line is prefixed with `[task id]`, and **Show** filters the output to one task.
 
-Parallel runs help most for independent tasks. Tests that share fixed ports, files or databases may clash when run at the same time; keep Agents at 1 for those.
+Parallel runs help most for independent tasks. If nearly every task edits the same file (say, one stylesheet), hints will make them run one by one anyway; keep Agents at 1 there. Tests that share fixed ports, files or databases may clash when run at the same time; keep Agents at 1 for those too.
 
 ## Reviewer agent
 
@@ -149,6 +160,7 @@ All keys are optional and merged over these defaults:
 | `reviewer`           | `"off"` (default), `"advisory"` or `"blocking"`; see **Reviewer agent**. |
 | `reviewerModel`      | Model for the reviewer (default: the run's model). |
 | `terminal`           | `false` disables the built-in Terminal tab for this repo (default `true`). |
+| `maxConflictRetries` | Parallel agents: landing conflicts a task may resolve before it ends `conflict` (0-10, default 3). Separate from `maxAttemptsPerTask`. |
 | `worktreeSetup`      | Parallel agents: `"link"` (default) links `node_modules` into each worktree, `"none"`, or a setup command such as `"npm ci"`. |
 | `isolation`          | `"branch"` (default): run on a `ralph/<id>` branch with per-task commits and the Review tab. `"none"`: edit the working tree in place, with no undo.                       |
 | `validators`         | Commands that must exit 0. If omitted, detected from `package.json` scripts `typecheck`, `test`, `lint`, `build` (in that order) as `npm run <name>`. |

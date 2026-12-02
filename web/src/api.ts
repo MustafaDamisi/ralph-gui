@@ -15,6 +15,7 @@ export interface ConfigValues {
   allowedTools?: string[];
   model?: string;
   maxAttemptsPerTask?: number;
+  maxConflictRetries?: number;
   runBudgetUsd?: number;
   checkpointCommits?: boolean;
   isolation?: 'branch' | 'none';
@@ -27,7 +28,8 @@ export interface ConfigValues {
 export interface ConfigInfo {
   values: ConfigValues;
   effective: WorkspaceInfo['config'] | null;
-  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer'>> & {
+  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer' | 'maxConflictRetries'>> & {
+    maxConflictRetries?: number;
     model?: string;
     editor?: string;
     reviewer?: 'off' | 'advisory' | 'blocking';
@@ -46,6 +48,8 @@ export interface TaskInfo {
   line: number;
   body: string;
   section?: string;
+  files?: string[];
+  after?: string[];
 }
 
 export interface ValidatorInfo {

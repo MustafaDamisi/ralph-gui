@@ -3,7 +3,7 @@ import type { Api, RunEvent } from './api.js';
 
 export const MAX_LOG_LINES = 5000;
 
-export type TaskRunStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped' | 'conflict';
+export type TaskRunStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped' | 'conflict' | 'skipped';
 
 export interface ValidatorRow {
   id: string;
@@ -22,6 +22,12 @@ export interface RunState {
   attempt: number;
   totalCostUsd: number;
   validators: ValidatorRow[];
+  /** Agents of the run (from run_started). */
+  agents?: number;
+  /** Why a task is held back (from task_waiting), until it starts. */
+  waiting: Record<string, string>;
+  /** Landing conflicts per task. */
+  conflicts: Record<string, number>;
   finished?: Extract<RunEvent, { type: 'run_finished' }>;
 }
 
@@ -30,7 +36,7 @@ export interface LogEntry {
   taskId?: string;
 }
 
-export const initialRunState: RunState = { logs: [], entries: [], taskStatus: {}, attempt: 0, totalCostUsd: 0, validators: [] };
+export const initialRunState: RunState = { logs: [], entries: [], taskStatus: {}, attempt: 0, totalCostUsd: 0, validators: [], waiting: {}, conflicts: {} };
 
 function taskIdOf(event: RunEvent): string | undefined {
   return 'taskId' in event && typeof event.taskId === 'string' ? event.taskId : undefined;
@@ -54,13 +60,14 @@ export function reduceRunEvent(state: RunState, event: RunEvent | { type: 'reset
     case 'reset':
       return initialRunState;
     case 'run_started':
-      return { ...state, ...appendLines(state, `▶ ${event.kind} run started${event.mode ? ` (${event.mode === 'loop' ? 'loop until green' : 'single pass'})` : ''}`, taskIdOf(event)) };
+      return { ...state, ...(event.agents !== undefined ? { agents: event.agents } : {}), ...appendLines(state, `▶ ${event.kind} run started${event.mode ? ` (${event.mode === 'loop' ? 'loop until green' : 'single pass'})` : ''}`, taskIdOf(event)) };
     case 'task_started':
       return {
         ...state,
         currentTask: event.taskId,
         attempt: 0,
         taskStatus: { ...state.taskStatus, [event.taskId]: 'running' },
+        waiting: Object.fromEntries(Object.entries(state.waiting).filter(([id]) => id !== event.taskId)),
         ...appendLines(state, `\n━━ Task ${event.taskId}: ${event.title}`, taskIdOf(event)),
       };
     case 'attempt_started':
@@ -90,10 +97,19 @@ export function reduceRunEvent(state: RunState, event: RunEvent | { type: 'reset
         ...appendLines(state, `Review ${event.taskId} (attempt ${event.attempt}): ${[what, ...counts].join(', ')}`, taskIdOf(event)),
       };
     }
+    case 'task_waiting':
+      return { ...state, waiting: { ...state.waiting, [event.taskId]: event.reason }, ...appendLines(state, `${event.taskId} waiting (${event.reason})`, event.taskId) };
+    case 'conflict_retry':
+      return {
+        ...state,
+        conflicts: { ...state.conflicts, [event.taskId]: event.retry },
+        ...appendLines(state, `Resolving conflict for ${event.taskId} (retry ${event.retry} of ${event.max}): ${event.files.join(', ') || 'applied cleanly'}`, event.taskId),
+      };
     case 'task_finished':
       return {
         ...state,
         taskStatus: { ...state.taskStatus, [event.taskId]: event.status },
+        conflicts: event.conflicts ? { ...state.conflicts, [event.taskId]: event.conflicts } : state.conflicts,
         ...appendLines(state, `━━ Task ${event.taskId}: ${event.status} after ${event.attempts} attempt(s)`, taskIdOf(event)),
       };
     case 'run_finished':

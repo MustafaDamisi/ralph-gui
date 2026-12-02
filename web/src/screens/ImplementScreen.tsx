@@ -5,7 +5,7 @@ import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.
 import { LogPanel } from '../components/LogPanel.js';
 import { useRun, type TaskRunStatus } from '../runState.js';
 
-type DisplayStatus = TaskRunStatus | 'open';
+type DisplayStatus = TaskRunStatus | 'open' | 'waiting';
 
 interface Props {
   api: Api;
@@ -65,7 +65,10 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
   if (loadError) return <p className="error">{loadError}</p>;
   if (!details) return <p className="muted">Loading tasks…</p>;
 
-  const statusOf = (id: string, done: boolean): DisplayStatus => run.state.taskStatus[id] ?? (done ? 'done' : 'open');
+  const statusOf = (id: string, done: boolean): DisplayStatus =>
+    run.state.taskStatus[id] ?? (run.running && run.state.waiting[id] ? 'waiting' : done ? 'done' : 'open');
+  const agentsInRun = run.state.agents ?? 1;
+  const runningCount = Object.values(run.state.taskStatus).filter((s) => s === 'running').length;
   const selectedIds = details.tasks.filter((t) => selected.has(t.id)).map((t) => t.id);
   const toggle = (id: string): void =>
     setSelected((prev) => {
@@ -142,6 +145,14 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
             <dt>Cost</dt>
             <dd>${run.state.totalCostUsd.toFixed(2)}</dd>
           </div>
+          {run.running && agentsInRun > 1 && (
+            <div>
+              <dt>Agents</dt>
+              <dd>
+                Running: {runningCount} of {agentsInRun} agents
+              </dd>
+            </div>
+          )}
           {run.state.finished && (
             <div>
               <dt>Result</dt>
@@ -186,7 +197,10 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
                   </span>
                   <span className="task-id">{t.id}</span>
                   <span className="task-title">{t.title}</span>
-                  <span className={`pill pill-${status}`}>{status}</span>
+                  <span className={`pill pill-${status}`} title={status === 'waiting' ? run.state.waiting[t.id] : undefined}>
+                    {status}
+                    {run.state.conflicts[t.id] ? ` (${run.state.conflicts[t.id]} conflict${run.state.conflicts[t.id] === 1 ? '' : 's'})` : ''}
+                  </span>
                 </label>
               </li>
             );

@@ -99,41 +99,49 @@ describe.skipIf(!gitAvailable)('Parallel agents', () => {
     expect(readFileSync(path.join(root, 'node_modules/pkg/index.js'), 'utf8')).toBe('dep');
   });
 
-  async function conflictRun(mode: 'single' | 'loop') {
+  async function conflictRun(mode: 'single' | 'loop', overrides: Record<string, unknown> = {}) {
     const root = await initRepo({ 'a.txt': 'base\n', 'openspec/changes/demo/tasks.md': TASKS });
     let secondCalls = 0;
     const claude = fakeSpawnClaude((_n, args): Script => {
       const id = taskOf(args);
       if (id === '1.1') return { lines: [resultLine(0.1)], onSpawn: (_a, cwd) => writeTree(cwd, { 'a.txt': 'one\n' }) };
       secondCalls += 1;
-      // 1.2's first attempt finishes after 1.1 has landed; its retry starts from the newer HEAD.
-      return secondCalls === 1 ? { hang: true, onSpawn: (_a, cwd) => writeTree(cwd, { 'a.txt': 'two\n' }) } : { lines: [resultLine(0.1)], onSpawn: (_a, cwd) => writeTree(cwd, { 'a.txt': 'two\n' }) };
+      // 1.2's first attempt finishes after 1.1 has landed; its resolution call writes a clean merge.
+      return secondCalls === 1
+        ? { hang: true, onSpawn: (_a, cwd) => writeTree(cwd, { 'a.txt': 'two\n' }) }
+        : { lines: [resultLine(0.1)], onSpawn: (_a, cwd) => writeTree(cwd, { 'a.txt': 'one and two\n' }) };
     });
-    const run = createRunner({ root, config: config(), change: 'demo', taskIds: ['1.1', '1.2'], mode, agents: 2, deps: { spawnClaude: claude.spawnClaude, exec: pass } });
+    const run = createRunner({ root, config: config(overrides), change: 'demo', taskIds: ['1.1', '1.2'], mode, agents: 2, deps: { spawnClaude: claude.spawnClaude, exec: pass } });
     const done = run.start();
     await vi.waitFor(() => expect(run.getTaskStatus('1.1')).toBe('done'), WAIT);
     claude.calls.find((c) => taskOf(c.args) === '1.2')!.child.exit(0);
-    return { root, run, status: await done };
+    return { root, run, claude, status: await done };
   }
 
-  it('Conflict in single-pass', async () => {
-    const { root, run, status: s } = await conflictRun('single');
+  it('Conflicts do not use attempts', async () => {
+    const { root, run, claude, status: s } = await conflictRun('loop', { maxAttemptsPerTask: 1 });
+    expect(s).toBe('completed');
+    expect(run.getTaskStatus('1.2')).toBe('done');
+    expect(run.events.find((e) => e.type === 'task_finished' && e.taskId === '1.2')).toMatchObject({ attempts: 1, conflicts: 1 });
+    expect(readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('one and two\n');
+    expect(claude.calls.filter((c) => taskOf(c.args) === '1.2')).toHaveLength(2);
+    expect(status(root)).toBe('');
+  });
+
+  it('single-pass also resolves conflicts instead of failing', async () => {
+    const { run, status: s } = await conflictRun('single');
+    expect(s).toBe('completed');
+    expect(run.getTaskStatus('1.2')).toBe('done');
+  });
+
+  it('Conflict retries exhausted: conflict, run failed (not blocked), tree clean', async () => {
+    const { root, run, status: s } = await conflictRun('single', { maxConflictRetries: 0 });
     expect(run.getTaskStatus('1.1')).toBe('done');
     expect(run.getTaskStatus('1.2')).toBe('conflict');
     expect(s).toBe('failed');
     expect(readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('one\n');
     expect(status(root)).toBe('');
     expect(noWorktreesLeft(root)).toBe(true);
-  });
-
-  it('Conflict retried in loop mode from the newer HEAD', async () => {
-    const { root, run, status: s } = await conflictRun('loop');
-    expect(s).toBe('completed');
-    expect(run.getTaskStatus('1.2')).toBe('done');
-    const fin = run.events.find((e) => e.type === 'task_finished' && e.taskId === '1.2');
-    expect(fin).toMatchObject({ attempts: 2 });
-    expect(readFileSync(path.join(root, 'a.txt'), 'utf8')).toBe('two\n');
-    expect(git(root, 'rev-list', '--count', 'main..HEAD')).toBe('2');
   });
 
   it('Budget split across agents', async () => {

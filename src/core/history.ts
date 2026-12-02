@@ -63,7 +63,7 @@ export function summarize(id: string, events: RunEvent[], activeRunId?: string):
   const tasks = { done: 0, failed: 0, blocked: 0, stopped: 0 };
   let cost = 0;
   for (const e of events) {
-    if (e.type === 'task_finished') tasks[e.status === 'conflict' ? 'failed' : e.status] += 1;
+    if (e.type === 'task_finished') tasks[e.status === 'conflict' || e.status === 'skipped' ? 'failed' : e.status] += 1;
     if (e.type === 'attempt_finished') cost = e.totalCostUsd;
   }
   const summary: RunSummary = {

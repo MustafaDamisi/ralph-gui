@@ -84,6 +84,39 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
   return parts.join('\n');
 }
 
+export interface ConflictPromptInput {
+  change: string;
+  task: PromptTask;
+  /** Conflicted files (relative to the workspace root), still containing conflict markers. */
+  files: string[];
+  specPaths: string[];
+  validators: Validator[];
+}
+
+/** Asks Claude to merge this task's earlier work with tasks that landed meanwhile, without redoing it. */
+export function buildConflictPrompt({ change, task, files, specPaths, validators }: ConflictPromptInput): string {
+  return [
+    `You already implemented task ${task.id} of the OpenSpec change "${change}", but other tasks changed the same files meanwhile.`,
+    'Your earlier changes have been re-applied on top of theirs. These files now contain git conflict markers:',
+    ...files.map((f) => `- ${f}`),
+    '',
+    `## Task ${task.id}: ${task.title}`,
+    task.body,
+    '',
+    '## What to do',
+    '- Resolve each conflict so the file keeps the intent of both sides: your task and the changes that landed before it.',
+    '- Remove every conflict marker (lines starting with <<<<<<<, ======= or >>>>>>>).',
+    '- Do not redo the task from scratch and do not touch unrelated code.',
+    '- Do NOT edit checkboxes in tasks.md.',
+    '',
+    '## Specs',
+    ...specPaths.map((p) => `- ${p}`),
+    '',
+    '## Validators (must pass afterwards)',
+    ...(validators.length > 0 ? validators.map((v) => `- ${v.id}: \`${v.command}\``) : ['No validator commands are configured.']),
+  ].join('\n');
+}
+
 export interface PlanPromptInput {
   idea: string;
   projectMd?: string;

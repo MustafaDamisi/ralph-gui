@@ -56,6 +56,41 @@ describe('Parallel agents on Implement', () => {
     expect(screen.getByText('conflict').className).toContain('pill-conflict');
   });
 
+  it('Counter and waiting', async () => {
+    setup();
+    await screen.findByTestId('task-1.1');
+    await userEvent.click(screen.getByRole('button', { name: 'Run' }));
+    const es = FakeEventSource.last();
+    act(() => {
+      es.emit({ type: 'run_started', kind: 'implement', mode: 'loop', agents: 2 });
+      es.emit({ type: 'task_started', taskId: '1.1', title: 'First' });
+      es.emit({ type: 'task_waiting', taskId: '1.2', reason: 'files: site/styles.css' });
+    });
+    expect(screen.getByText('Running: 1 of 2 agents')).toBeTruthy();
+    const waiting = screen.getByText('waiting');
+    expect(waiting.getAttribute('title')).toBe('files: site/styles.css');
+    act(() => es.emit({ type: 'task_started', taskId: '1.2', title: 'Second' }));
+    expect(screen.getByText('Running: 2 of 2 agents')).toBeTruthy();
+    expect(screen.queryByText('waiting')).toBeNull();
+  });
+
+  it('Conflict retry line, conflict count and skipped pill', async () => {
+    setup();
+    await screen.findByTestId('task-1.1');
+    await userEvent.click(screen.getByRole('button', { name: 'Run' }));
+    const es = FakeEventSource.last();
+    act(() => {
+      es.emit({ type: 'run_started', kind: 'implement', mode: 'loop', agents: 2 });
+      es.emit({ type: 'task_started', taskId: '1.2', title: 'Second' });
+      es.emit({ type: 'conflict_retry', taskId: '1.2', retry: 1, max: 3, files: ['a.txt'] });
+      es.emit({ type: 'task_finished', taskId: '1.2', status: 'done', attempts: 1, conflicts: 1 });
+      es.emit({ type: 'task_finished', taskId: '1.1', status: 'skipped', attempts: 0 });
+    });
+    expect(screen.getByRole('log').textContent).toContain('Resolving conflict for 1.2 (retry 1 of 3): a.txt');
+    expect(screen.getByText(/done \(1 conflict\)/)).toBeTruthy();
+    expect(screen.getByText('skipped').className).toContain('pill-skipped');
+  });
+
   it('Disabled without branch isolation, with an explanation', async () => {
     setup('none');
     await screen.findByTestId('task-1.1');

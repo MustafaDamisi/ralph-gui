@@ -4,6 +4,7 @@ import type { Api, ConfigInfo, ConfigValues, ValidatorInfo } from '../api.js';
 interface Form {
   model: string;
   maxAttemptsPerTask: string;
+  maxConflictRetries: string;
   runBudgetUsd: string;
   isolation: 'branch' | 'none';
   reviewer: 'off' | 'advisory' | 'blocking';
@@ -20,6 +21,7 @@ function toForm(info: ConfigInfo): Form {
   return {
     model: v.model ?? '',
     maxAttemptsPerTask: String(v.maxAttemptsPerTask ?? d.maxAttemptsPerTask),
+    maxConflictRetries: String(v.maxConflictRetries ?? d.maxConflictRetries ?? 3),
     runBudgetUsd: String(v.runBudgetUsd ?? d.runBudgetUsd),
     isolation: v.isolation ?? d.isolation,
     reviewer: v.reviewer ?? d.reviewer ?? 'off',
@@ -48,6 +50,7 @@ export function changedValues(form: Form, defaults: ConfigInfo['defaults']): Con
   if (form.isolation !== defaults.isolation) out.isolation = form.isolation;
   if (form.reviewer !== (defaults.reviewer ?? 'off')) out.reviewer = form.reviewer;
   if (form.reviewerModel.trim() !== '') out.reviewerModel = form.reviewerModel.trim();
+  if (Number(form.maxConflictRetries) !== (defaults.maxConflictRetries ?? 3)) out.maxConflictRetries = Number(form.maxConflictRetries);
   if (!form.useDetected) out.validators = form.validators.map((v) => ({ id: v.id.trim(), command: v.command.trim() }));
   return out;
 }
@@ -120,6 +123,10 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
         <label className="field">
           <span>Max attempts per task</span>
           <input type="number" min={1} step={1} value={form.maxAttemptsPerTask} onChange={(e) => set({ maxAttemptsPerTask: e.target.value })} />
+        </label>
+        <label className="field">
+          <span>Conflict retries</span>
+          <input type="number" min={0} max={10} step={1} value={form.maxConflictRetries} onChange={(e) => set({ maxConflictRetries: e.target.value })} />
         </label>
         <label className="field">
           <span>Run budget (USD)</span>

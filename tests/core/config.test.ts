@@ -76,6 +76,19 @@ describe('loadConfig', () => {
   });
 });
 
+describe('Conflict retry setting', () => {
+  it('Default and bounds', async () => {
+    const dir = await tempDir();
+    expect((await loadConfig(dir)).maxConflictRetries).toBe(3);
+    await writeTree(dir, { '.ralph/config.json': '{"maxConflictRetries": 0}' });
+    expect((await loadConfig(dir)).maxConflictRetries).toBe(0);
+    await writeTree(dir, { '.ralph/config.json': '{"maxConflictRetries": 11}' });
+    await expect(loadConfig(dir)).rejects.toThrow(/maxConflictRetries/);
+    await writeTree(dir, { '.ralph/config.json': '{"maxConflictRetries": 1.5}' });
+    await expect(loadConfig(dir)).rejects.toThrow(/maxConflictRetries/);
+  });
+});
+
 describe('detectValidators', () => {
   it('Detect from scripts, in typecheck/test/lint/build order', async () => {
     const dir = await tempDir();

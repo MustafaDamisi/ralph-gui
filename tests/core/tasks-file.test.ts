@@ -39,6 +39,35 @@ describe('parseTasks', () => {
   });
 });
 
+describe('Task hints', () => {
+  it('Hints parsed', () => {
+    const md = [
+      '- [ ] 3.1 Style it',
+      '  - **Implementation:** x',
+      '  - **Files:** `site/styles.css`, ./tests/, site\\index.html',
+      '  - **After:** 1.1, 2.3, nope',
+    ].join('\n');
+    const [task] = parseTasks(md);
+    expect(task!.files).toEqual(['site/styles.css', 'tests/', 'site/index.html']);
+    expect(task!.after).toEqual(['1.1', '2.3']);
+  });
+
+  it('No hints', () => {
+    const [task] = parseTasks('- [ ] 1.1 A\n  - **Implementation:** x\n  - **Test plan:** y\n');
+    expect(task).not.toHaveProperty('files');
+    expect(task).not.toHaveProperty('after');
+  });
+
+  it('parses the hints in this repo\'s own plan', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const md = await readFile('openspec/changes/improve-parallel-scheduling/tasks.md', 'utf8').catch(() => undefined);
+    if (md === undefined) return; // after archiving, the change folder has moved
+    const t33 = parseTasks(md).find((t) => t.id === '3.3');
+    expect(t33?.after).toEqual(['2.1', '3.1']);
+    expect(t33?.files).toContain('src/core/runner.ts');
+  });
+});
+
 describe('setTaskDone', () => {
   it('Tick preserves everything else (CRLF fixture)', () => {
     const md = '## 1. S\r\n- [ ] 1.1 First\r\n  - note\r\n- [ ] 1.2 Second\r\n';

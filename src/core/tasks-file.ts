@@ -8,6 +8,44 @@ export interface Task {
   body: string;
   /** Text of the closest `##`-or-deeper heading above the task, if any. */
   section?: string;
+  /** Scheduling hint from a `- **Files:** …` body line: paths, or folders ending in `/`. */
+  files?: string[];
+  /** Scheduling hint from a `- **After:** …` body line: ids of tasks this one depends on. */
+  after?: string[];
+}
+
+const FILES_LINE = /^\s*-\s*\*\*Files:\*\*\s*(.+)$/;
+const AFTER_LINE = /^\s*-\s*\*\*After:\*\*\s*(.+)$/;
+const TASK_ID = /^\d+(?:\.\d+)*$/;
+
+function splitList(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((s) => s.trim().replace(/^`+|`+$/g, '').trim())
+    .filter((s) => s !== '');
+}
+
+/** Normalizes a hinted path: forward slashes, no leading `./`. */
+export function normalizeHintPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+}
+
+/** Reads `Files:` / `After:` hints from a task body. */
+export function parseHints(body: string): Pick<Task, 'files' | 'after'> {
+  const hints: Pick<Task, 'files' | 'after'> = {};
+  for (const line of body.split('\n')) {
+    const files = FILES_LINE.exec(line);
+    if (files) {
+      const list = splitList(files[1]!).map(normalizeHintPath).filter((p) => p !== '');
+      if (list.length > 0) hints.files = list;
+    }
+    const after = AFTER_LINE.exec(line);
+    if (after) {
+      const list = splitList(after[1]!).filter((id) => TASK_ID.test(id));
+      if (list.length > 0) hints.after = list;
+    }
+  }
+  return hints;
 }
 
 export const TASK_RE = /^(\s*)- \[( |x|X)\] (\d+(?:\.\d+)*)\s+(.*)$/;
@@ -57,6 +95,7 @@ export function parseTasks(markdown: string): Task[] {
     if (!current) return;
     while (current.body.length > 0 && current.body[current.body.length - 1]!.trim() === '') current.body.pop();
     current.task.body = current.body.join('\n');
+    Object.assign(current.task, parseHints(current.task.body));
     current = undefined;
   };
 

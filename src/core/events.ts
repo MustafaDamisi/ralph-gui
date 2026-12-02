@@ -3,7 +3,7 @@ import path from 'node:path';
 
 export type RunKind = 'implement' | 'plan' | 'validate' | 'archive';
 export type RunMode = 'single' | 'loop';
-export type TaskStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped' | 'conflict';
+export type TaskStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped' | 'conflict' | 'skipped';
 export type RunStatus = 'running' | 'completed' | 'failed' | 'blocked' | 'budget_exceeded' | 'stopped' | 'error';
 
 interface Base {
@@ -44,7 +44,9 @@ export type RunEventBody =
       totalCostUsd: number;
     }
   | { type: 'validator_result'; id: string; command: string; passed: boolean; output: string; durationMs: number; taskId?: string }
-  | { type: 'task_finished'; taskId: string; status: Exclude<TaskStatus, 'running'>; attempts: number; commit?: string }
+  | { type: 'task_finished'; taskId: string; status: Exclude<TaskStatus, 'running'>; attempts: number; commit?: string; conflicts?: number }
+  | { type: 'task_waiting'; taskId: string; reason: string }
+  | { type: 'conflict_retry'; taskId: string; retry: number; max: number; files: string[] }
   | { type: 'run_finished'; status: Exclude<RunStatus, 'running'>; totalCostUsd: number; newChanges?: string[]; error?: string };
 
 export type RunEvent = RunEventBody & Base;

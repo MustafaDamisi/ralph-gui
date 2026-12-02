@@ -58,6 +58,13 @@ describe('buildPlanPrompt', () => {
     expect(prompt).toContain('#### Scenario:');
   });
 
+  it('Plan prompt asks for scheduling hints, with an example', () => {
+    const prompt = buildPlanPrompt({ idea: 'x' });
+    expect(prompt).toContain('**Files:**');
+    expect(prompt).toContain('**After:**');
+    expect(prompt).toMatch(/- \[ \] 1\.2 [^\n]+\n(?:\s+- \*\*[^\n]+\n)*\s+- \*\*Files:\*\*[^\n]+\n\s+- \*\*After:\*\* 1\.1/);
+  });
+
   it('works without project.md', () => {
     expect(buildPlanPrompt({ idea: 'x' })).not.toContain('## openspec/project.md');
   });

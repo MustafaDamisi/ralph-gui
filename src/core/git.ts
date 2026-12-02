@@ -3,7 +3,7 @@
  * with an injectable runner for tests.
  */
 import { execFile } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface GitResult {
@@ -312,6 +312,38 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner, gitOpt
         throw new GitConflictError(`Cherry-picking ${commit.slice(0, 8)} conflicts with commits landed meanwhile`, args, res.stderr);
       }
       throw new GitError(`git cherry-pick failed: ${(res.stderr || res.stdout).trim()}`, args, res.stderr);
+    },
+
+    /**
+     * Applies `commit` to the working tree without committing. Conflicting files keep their markers;
+     * returns their paths (relative to cwd), or [] when everything applied cleanly. Never leaves a
+     * cherry-pick in progress.
+     */
+    async cherryPickNoCommit(commit: string): Promise<string[]> {
+      const res = await exec([...(await identityArgs()), 'cherry-pick', '--no-commit', commit]);
+      const conflicted = (await must(['diff', '--name-only', '--diff-filter=U', '--relative']))
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      await exec(['cherry-pick', '--quit']);
+      if (res.exitCode !== 0 && conflicted.length === 0) {
+        throw new GitError(`git cherry-pick --no-commit failed: ${(res.stderr || res.stdout).trim()}`, ['cherry-pick', commit], res.stderr);
+      }
+      return conflicted;
+    },
+
+    /** The given files (relative to cwd) that still contain a line starting with a conflict marker. */
+    async filesWithConflictMarkers(files: string[]): Promise<string[]> {
+      const marker = /^(<{7}|={7}|>{7})(\s|$)/m;
+      const out: string[] = [];
+      for (const f of files) {
+        try {
+          if (marker.test(await readFile(path.join(cwd, ...f.split('/')), 'utf8'))) out.push(f);
+        } catch {
+          // deleted while resolving: no markers
+        }
+      }
+      return out;
     },
 
     /** Adds every change (minus exclusions) to the last commit, keeping its message. Returns the new hash. */

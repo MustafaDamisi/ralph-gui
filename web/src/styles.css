@@ -995,3 +995,15 @@ input[type='number'],
   color: var(--bad);
   border: 1px dashed var(--bad);
 }
+
+.pill-waiting {
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px dashed var(--border);
+}
+
+.pill-skipped {
+  background: var(--surface-2);
+  color: var(--muted);
+  text-decoration: line-through;
+}
