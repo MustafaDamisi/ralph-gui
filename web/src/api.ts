@@ -1,4 +1,34 @@
 import type { RunEvent, RunKind, RunMode } from '../../src/core/events.js';
+import type { CostTotals, RunSummary } from '../../src/core/history.js';
+import type { Overview } from '../../src/core/overview.js';
+import type { RecentEntry } from '../../src/core/recent.js';
+import type { SpecDetails, SpecSummary } from '../../src/core/spec-index.js';
+
+export type { CostTotals, Overview, RecentEntry, RunSummary, SpecDetails, SpecSummary };
+
+export interface HistoryInfo {
+  runs: RunSummary[];
+  totals: CostTotals;
+}
+
+export interface ConfigValues {
+  allowedTools?: string[];
+  model?: string;
+  maxAttemptsPerTask?: number;
+  runBudgetUsd?: number;
+  checkpointCommits?: boolean;
+  isolation?: 'branch' | 'none';
+  validators?: ValidatorInfo[];
+}
+
+export interface ConfigInfo {
+  values: ConfigValues;
+  effective: WorkspaceInfo['config'] | null;
+  defaults: Required<Omit<ConfigValues, 'model' | 'validators'>> & { model?: string };
+  detectedValidators: ValidatorInfo[];
+  warnings: string[];
+  error?: string;
+}
 
 export type { RunEvent, RunKind, RunMode };
 
@@ -105,6 +135,16 @@ export interface Api {
   retryTask(id: string, taskId: string, note: string, mode: RunMode): Promise<{ runId: string }>;
   mergeReview(id: string): Promise<ReviewInfo>;
   discardReview(id: string): Promise<ReviewInfo>;
+  getRecent(): Promise<RecentEntry[]>;
+  openWorkspace(path: string): Promise<WorkspaceInfo>;
+  getOverview(): Promise<Overview>;
+  getHistory(): Promise<HistoryInfo>;
+  getRunLog(id: string): Promise<RunEvent[]>;
+  getConfig(): Promise<ConfigInfo>;
+  saveConfig(values: ConfigValues): Promise<ConfigInfo>;
+  listSpecs(): Promise<SpecSummary[]>;
+  getSpec(domain: string): Promise<SpecDetails & { content: string }>;
+  archiveChange(name: string, allowOpen: string[]): Promise<{ runId: string }>;
 }
 
 export function createApi(deps: ApiDeps = {}): Api {
@@ -155,6 +195,16 @@ export function createApi(deps: ApiDeps = {}): Api {
       send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/retry`, { note, mode }),
     mergeReview: (id) => send('POST', `/api/reviews/${encodeURIComponent(id)}/merge`),
     discardReview: (id) => send('POST', `/api/reviews/${encodeURIComponent(id)}/discard`),
+    getRecent: () => request<RecentEntry[]>('/api/recent'),
+    openWorkspace: (path) => send('POST', '/api/workspace/open', { path }),
+    getOverview: () => request<Overview>('/api/overview'),
+    getHistory: () => request<HistoryInfo>('/api/history'),
+    getRunLog: async (id) => (await request<{ events: RunEvent[] }>(`/api/runs/${encodeURIComponent(id)}/log`)).events,
+    getConfig: () => request<ConfigInfo>('/api/config'),
+    saveConfig: (values) => send('PUT', '/api/config', values),
+    listSpecs: () => request<SpecSummary[]>('/api/specs'),
+    getSpec: (domain) => request<SpecDetails & { content: string }>(`/api/specs/${encodeURIComponent(domain)}`),
+    archiveChange: (name, allowOpen) => send('POST', `/api/changes/${encodeURIComponent(name)}/archive`, { allowOpen }),
     stopRun: async (runId) => {
       await send('POST', `/api/runs/${encodeURIComponent(runId)}/stop`);
     },

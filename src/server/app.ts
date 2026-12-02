@@ -2,27 +2,30 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { isValidChangeName, readChange, resolveInsideChange } from '../core/change.js';
-import { loadConfig, type RalphConfig } from '../core/config.js';
+import { ConfigError, configPath, configWarnings, DEFAULT_CONFIG, detectValidators, loadConfig, writeConfig, type RalphConfig } from '../core/config.js';
+import { readHistory, readRunLog, RunNotFoundError } from '../core/history.js';
+import { buildOverview } from '../core/overview.js';
+import { listSpecs, readSpec, SpecNotFoundError } from '../core/spec-index.js';
 import type { Run } from '../core/events.js';
-import { createGit, GitConflictError, GitError } from '../core/git.js';
+import { GitConflictError, GitError } from '../core/git.js';
 import { checkPreconditions, PreconditionError } from '../core/isolation.js';
 import {
   acceptTask,
   discardSession,
   loadSession,
+  findPendingReview,
   loadSessions,
   mergeSession,
-  pendingSessionForBranch,
   prepareRetry,
   rejectTask,
   ReviewError,
   ReviewNotFoundError,
   sessionWithFiles,
   taskDiff,
-  type ReviewSession,
 } from '../core/review.js';
+import { readRecent, recordRecent } from '../core/recent.js';
 import { createRunner, type RunnerDeps } from '../core/runner.js';
-import { PlanRun, ValidateRun } from '../core/runs.js';
+import { ArchiveRun, PlanRun, ValidateRun } from '../core/runs.js';
 import { initOpenSpec, listChanges, openWorkspace } from '../core/workspace.js';
 import { streamRunEvents } from './sse.js';
 
@@ -37,6 +40,8 @@ export interface AppOptions {
   staticDir?: string;
   /** Extra allowed `Origin` values, e.g. the Vite dev server. */
   extraOrigins?: string[];
+  /** Record roots in the recent-repos list (default true). */
+  recordRecent?: boolean;
 }
 
 export interface AppState {
@@ -70,7 +75,9 @@ async function jsonBody(c: Context): Promise<Record<string, unknown> | undefined
 }
 
 export function createApp(options: AppOptions): Hono & { state: AppState } {
-  const root = path.resolve(options.root);
+  // The current workspace. Handlers read it per request; POST /api/workspace/open switches it.
+  let root = path.resolve(options.root);
+  if (options.recordRecent !== false) void recordRecent(root).catch(() => undefined);
   const port = options.port ?? DEFAULT_PORT;
   const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...(options.extraOrigins ?? [])]);
@@ -128,6 +135,25 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     } catch (err) {
       return c.json({ error: (err as Error).message, root }, 400);
     }
+  });
+
+  app.get('/api/recent', async (c) => c.json(await readRecent()));
+
+  app.post('/api/workspace/open', async (c) => {
+    const body = await jsonBody(c);
+    if (typeof body?.path !== 'string' || body.path.trim() === '') return c.json({ error: 'path must be a non-empty string' }, 400);
+    if (activeRun) return busy(c);
+    const target = path.resolve(body.path.trim());
+    let ws;
+    try {
+      ws = await openWorkspace(target);
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 400);
+    }
+    root = ws.root;
+    if (options.recordRecent !== false) await recordRecent(root).catch(() => undefined);
+    const review = await reviewState(ws.config.isolation);
+    return c.json({ ...ws, ...review, activeRun: null });
   });
 
   app.post('/api/workspace/init', async (c) => {
@@ -236,22 +262,10 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
 
   // --- review -------------------------------------------------------------
 
-  const reviewCtx = { root, ...(options.deps?.git ? { gitRunner: options.deps.git } : {}) };
+  const reviewCtx = () => ({ root, ...(options.deps?.git ? { gitRunner: options.deps.git } : {}) });
 
-  /** Effective isolation and the review the user is most likely working on. */
-  async function reviewState(configured: 'branch' | 'none'): Promise<{
-    isolation: 'branch' | 'none';
-    pendingReview: Pick<ReviewSession, 'id' | 'branch' | 'baseBranch'> | null;
-  }> {
-    const git = createGit(root, options.deps?.git);
-    if (configured === 'none' || !(await git.isRepo())) return { isolation: 'none', pendingReview: null };
-    const current = await git.currentBranch();
-    const session = (await pendingSessionForBranch(root, current)) ?? (await loadSessions(root)).find((s) => s.status === 'pending');
-    return {
-      isolation: 'branch',
-      pendingReview: session ? { id: session.id, branch: session.branch, baseBranch: session.baseBranch } : null,
-    };
-  }
+  /** Effective isolation and the pending review (shared with the overview). */
+  const reviewState = (configured: 'branch' | 'none') => findPendingReview(root, configured, options.deps?.git);
 
   function reviewFailure(c: Context, err: unknown): Response {
     if (err instanceof GitConflictError) return c.json({ error: err.message, conflict: true }, 409);
@@ -263,7 +277,7 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
   }
 
   async function withSessionDetails(id: string): Promise<unknown> {
-    return sessionWithFiles(reviewCtx, await loadSession(root, id));
+    return sessionWithFiles(reviewCtx(), await loadSession(root, id));
   }
 
   app.get('/api/reviews', async (c) => c.json(await loadSessions(root)));
@@ -279,7 +293,7 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
   app.get('/api/reviews/:id/tasks/:taskId/diff', async (c) => {
     try {
       const session = await loadSession(root, c.req.param('id'));
-      return c.json({ text: await taskDiff(reviewCtx, session, c.req.param('taskId')) });
+      return c.json({ text: await taskDiff(reviewCtx(), session, c.req.param('taskId')) });
     } catch (err) {
       return reviewFailure(c, err);
     }
@@ -298,10 +312,10 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
       }
     };
 
-  app.post('/api/reviews/:id/tasks/:taskId/accept', reviewAction((id, taskId) => acceptTask(reviewCtx, id, taskId)));
-  app.post('/api/reviews/:id/tasks/:taskId/reject', reviewAction((id, taskId) => rejectTask(reviewCtx, id, taskId)));
-  app.post('/api/reviews/:id/merge', reviewAction((id) => mergeSession(reviewCtx, id)));
-  app.post('/api/reviews/:id/discard', reviewAction((id) => discardSession(reviewCtx, id)));
+  app.post('/api/reviews/:id/tasks/:taskId/accept', reviewAction((id, taskId) => acceptTask(reviewCtx(), id, taskId)));
+  app.post('/api/reviews/:id/tasks/:taskId/reject', reviewAction((id, taskId) => rejectTask(reviewCtx(), id, taskId)));
+  app.post('/api/reviews/:id/merge', reviewAction((id) => mergeSession(reviewCtx(), id)));
+  app.post('/api/reviews/:id/discard', reviewAction((id) => discardSession(reviewCtx(), id)));
 
   app.post('/api/reviews/:id/tasks/:taskId/retry', async (c) => {
     if (activeRun) return busy(c);
@@ -313,7 +327,7 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     const config = await configOr400(c);
     if (config instanceof Response) return config;
     try {
-      const plan = await prepareRetry(reviewCtx, c.req.param('id'), c.req.param('taskId'), note, mode);
+      const plan = await prepareRetry(reviewCtx(), c.req.param('id'), c.req.param('taskId'), note, mode);
       const run = createRunner({
         root,
         config,
@@ -328,6 +342,97 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     } catch (err) {
       return reviewFailure(c, err);
     }
+  });
+
+
+  // --- developer hub -------------------------------------------------------
+
+  const nowDate = (): Date => new Date(options.deps?.now ? options.deps.now() : Date.now());
+
+  app.get('/api/overview', async (c) => c.json(await buildOverview(root, { activeRunId: activeRun?.id, ...(options.deps?.git ? { gitRunner: options.deps.git } : {}) })));
+
+  app.get('/api/history', async (c) => c.json(await readHistory(root, { activeRunId: activeRun?.id, now: nowDate() })));
+
+  app.get('/api/runs/:id/log', async (c) => {
+    try {
+      return c.json({ events: await readRunLog(root, c.req.param('id')) });
+    } catch (err) {
+      if (err instanceof RunNotFoundError) return c.json({ error: err.message }, 404);
+      throw err;
+    }
+  });
+
+  app.get('/api/specs', async (c) => c.json(await listSpecs(root)));
+
+  app.get('/api/specs/:domain', async (c) => {
+    try {
+      return c.json(await readSpec(root, c.req.param('domain')));
+    } catch (err) {
+      if (err instanceof SpecNotFoundError) return c.json({ error: err.message }, 404);
+      throw err;
+    }
+  });
+
+  /** Everything the Settings screen needs. An invalid file is reported, not fatal, so it can be fixed. */
+  async function configBody(): Promise<Record<string, unknown>> {
+    let values: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(await readFile(configPath(root), 'utf8'));
+      if (isRecord(parsed)) values = parsed;
+    } catch {
+      values = {};
+    }
+    const detectedValidators = await detectValidators(root);
+    try {
+      const effective = await loadConfig(root);
+      return { values, effective, defaults: DEFAULT_CONFIG, detectedValidators, warnings: configWarnings(effective) };
+    } catch (err) {
+      return { values, effective: null, defaults: DEFAULT_CONFIG, detectedValidators, warnings: [], error: (err as Error).message };
+    }
+  }
+
+  app.get('/api/config', async (c) => c.json(await configBody()));
+
+  app.put('/api/config', async (c) => {
+    if (activeRun) return busy(c);
+    let body: unknown;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: 'Body must be a JSON object' }, 400);
+    }
+    try {
+      await writeConfig(root, body);
+    } catch (err) {
+      if (err instanceof ConfigError) return c.json({ error: err.message }, 400);
+      throw err;
+    }
+    return c.json(await configBody());
+  });
+
+  app.post('/api/changes/:name/archive', async (c) => {
+    const name = c.req.param('name');
+    if (!isValidChangeName(name)) return c.json({ error: 'Invalid change name' }, 400);
+    const text = await c.req.text();
+    let body: unknown = {};
+    if (text.trim() !== '') {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        return c.json({ error: 'Body must be JSON' }, 400);
+      }
+    }
+    const allowOpen = isRecord(body) ? (body.allowOpen ?? []) : undefined;
+    if (!Array.isArray(allowOpen) || !allowOpen.every((t) => typeof t === 'string')) {
+      return c.json({ error: 'allowOpen must be an array of task ids' }, 400);
+    }
+    if (!(await listChanges(root)).includes(name)) return c.json({ error: `Change not found: ${name}` }, 404);
+    if (activeRun) return busy(c);
+    const config = await configOr400(c);
+    if (config instanceof Response) return config;
+    const run = new ArchiveRun({ root, config, change: name, allowOpen: allowOpen as string[], ...(options.deps ? { deps: options.deps } : {}) });
+    launch(run);
+    return c.json({ runId: run.id }, 202);
   });
 
   app.all('/api/*', (c) => c.json({ error: 'Not found' }, 404));

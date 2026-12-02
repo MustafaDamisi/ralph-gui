@@ -2,10 +2,14 @@
 
 A local web app for running the **OpenSpec + Ralph** workflow (Plan → Implement → Validate) against any repository, with your installed **Claude Code CLI** as the engine.
 
+- **Overview**: branch, ahead/behind, uncommitted files, recent commits, every open change with its progress, the pending review and recent runs, all on one page.
 - **Plan**: describe an idea; Claude writes `openspec/changes/<name>/` (proposal, spec deltas, `tasks.md`). Review and edit the files in the browser.
 - **Implement**: pick tasks from `tasks.md` and run them in **Single pass** or **Loop until green** mode, with live Claude output and a Stop button.
 - **Review**: every passing task is one commit on a `ralph/<id>` branch. Read each diff, then Accept, Reject (revert) or Retry with a note, and Merge into your branch when you're done.
 - **Validate**: run the repo's validators (typecheck / test / lint / build) and see pass/fail with output.
+- **History**: every past run with status, duration and cost, cost totals (today / last 7 days / all time), and a full replay of any run's output.
+- **Specs**: read-only browser for `openspec/specs/` (requirements and scenarios per domain).
+- **Settings**: edit `.ralph/config.json` in a form, validated by the same safety rules as loading.
 
 `tasks.md` is the only task list. Ralph GUI, not Claude, ticks a checkbox, and only after the validators pass.
 
@@ -31,6 +35,10 @@ Options:
 | `--no-open`  | (opens browser)   | Don't open the browser automatically     |
 
 If the repo has no `openspec/` folder, the UI offers **Initialize OpenSpec**, which creates `openspec/{specs,changes,archive}` and a `project.md` stub. It never touches your source code.
+
+## Working across repos
+
+Click the repository path in the header to switch repos without restarting: pick one of your 10 most recent repos or paste a folder path. Switching is refused while a run is active. The recent list lives in `~/.ralph-gui/recent.json` (set `RALPH_GUI_HOME` to keep it elsewhere). The server still only listens on `127.0.0.1` and never lists your filesystem.
 
 ## Implement modes
 
@@ -60,6 +68,17 @@ Commits on the run branch use `--no-verify`, because the configured validators a
 
 Set `"isolation": "none"` (or use a folder that isn't a git repo) to edit in place, as before. The header then shows **"No undo: changes are made in place"**.
 
+## Archiving a change
+
+When a change is finished, click **Archive change** (on Implement, or next to the change on Overview). Ralph GUI then:
+
+1. Refuses if tasks are still open, unless you tick **Allow** for each one. Allowed open tasks get a "Status at archive" note in the archived `tasks.md`.
+2. Runs all validators. Any failure stops the archive and nothing changes.
+3. Merges the change's spec deltas into `openspec/specs/`: ADDED requirements are appended, MODIFIED ones replace the requirement with the same name, REMOVED ones are deleted. The merge is computed completely first, so a missing requirement name aborts with nothing written.
+4. Moves the change to `openspec/archive/<name>/`.
+
+Nothing is committed: review the spec diff with git and commit it yourself.
+
 ## Configuration: `<repo>/.ralph/config.json`
 
 All keys are optional and merged over these defaults:
@@ -85,6 +104,8 @@ All keys are optional and merged over these defaults:
 | `checkpointCommits`  | Only with `isolation: "none"`: when `true` and the repo is a git repo, `git add -A` + `git commit -m "ralph: <id> <title>"` after each passing task. (Branch mode always commits.) |
 | `isolation`          | `"branch"` (default): run on a `ralph/<id>` branch with per-task commits and the Review tab. `"none"`: edit the working tree in place, with no undo.                       |
 | `validators`         | Commands that must exit 0. If omitted, detected from `package.json` scripts `typecheck`, `test`, `lint`, `build` (in that order) as `npm run <name>`. |
+
+You can also edit these on the **Settings** screen. It only writes values that differ from the defaults, rejects unknown keys (typo protection) and invalid values with the same rules as loading, never leaves a half-written file, and warns when `allowedTools` grants unrestricted shell access (`Bash`, `Bash(*)`).
 
 Every run is logged as JSON lines to `<repo>/.ralph/runs/<runId>.jsonl`, and review state lives in `<repo>/.ralph/reviews/`. Ralph never commits `.ralph/`, but add `.ralph/runs` and `.ralph/reviews` to the target repo's `.gitignore` to keep `git status` tidy.
 

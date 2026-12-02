@@ -95,6 +95,24 @@ export async function pendingSessionForBranch(root: string, branch: string | und
   return (await loadSessions(root)).find((s) => s.branch === branch && s.status === 'pending');
 }
 
+export type PendingReview = Pick<ReviewSession, 'id' | 'branch' | 'baseBranch'>;
+
+/**
+ * Effective isolation and the review the user is most likely working on: the session of the
+ * current branch, else the newest pending one. Read-only.
+ */
+export async function findPendingReview(
+  root: string,
+  configured: 'branch' | 'none',
+  gitRunner?: GitRunner,
+): Promise<{ isolation: 'branch' | 'none'; pendingReview: PendingReview | null }> {
+  const git = createGit(root, gitRunner);
+  if (configured === 'none' || !(await git.isRepo())) return { isolation: 'none', pendingReview: null };
+  const current = await git.currentBranch();
+  const session = (await pendingSessionForBranch(root, current)) ?? (await loadSessions(root)).find((s) => s.status === 'pending');
+  return { isolation: 'branch', pendingReview: session ? { id: session.id, branch: session.branch, baseBranch: session.baseBranch } : null };
+}
+
 /** Adds a task commit, or replaces a retried task's entry (decision back to pending). */
 export function upsertTask(session: ReviewSession, entry: { taskId: string; title: string; change: string; commit: string }): ReviewSession {
   const task: ReviewTask = { ...entry, decision: 'pending' };

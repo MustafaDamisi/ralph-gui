@@ -15,9 +15,11 @@
 
 ## Architecture
 - `src/core/`: pure logic with no HTTP: workspace detection, `tasks.md` parsing/writing, validator detection, prompt building, the runner state machine.
+  - `git.ts` (the only module that runs git, always via `execFile`), `isolation.ts` + `review.ts` (run branches, review sessions)
+  - `history.ts` (run summaries and costs from `.ralph/runs`), `overview.ts`, `spec-index.ts`, `archive.ts` (spec delta merge), `recent.ts` (`~/.ralph-gui/recent.json`)
 - `src/core/claude.ts`: the only module that spawns `claude`. It takes an injectable `spawn` so tests use a fake process.
 - `src/server/`: Hono routes + SSE, which call into `core`.
-- `web/`: React UI with three screens: Plan, Implement, Validate.
+- `web/`: React UI with a sidebar of eight screens: Overview, Plan, Implement, Review, Validate, History, Specs, Settings. The workspace root can be switched at runtime (`POST /api/workspace/open`).
 - `bin/ralph-gui.ts`: CLI entry, `npx ralph-gui [repoPath]` starts the server and opens the browser.
 - Per-target-repo config: `<repo>/.ralph/config.json`. Run logs: `<repo>/.ralph/runs/<runId>.jsonl`.
 

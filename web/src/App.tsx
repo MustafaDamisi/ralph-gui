@@ -1,19 +1,35 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createApi, type Api, type WorkspaceInfo } from './api.js';
+import { RepoSwitcher } from './components/RepoSwitcher.js';
+import { HistoryScreen } from './screens/HistoryScreen.js';
 import { ImplementScreen } from './screens/ImplementScreen.js';
+import { OverviewScreen } from './screens/OverviewScreen.js';
 import { PlanScreen } from './screens/PlanScreen.js';
 import { ReviewScreen } from './screens/ReviewScreen.js';
+import { SettingsScreen } from './screens/SettingsScreen.js';
+import { SpecsScreen } from './screens/SpecsScreen.js';
 import { ValidateScreen } from './screens/ValidateScreen.js';
 
-export const TABS = ['Plan', 'Implement', 'Review', 'Validate'] as const;
+export const TABS = ['Overview', 'Plan', 'Implement', 'Review', 'Validate', 'History', 'Specs', 'Settings'] as const;
 export type Tab = (typeof TABS)[number];
+
+const TAB_ICONS: Record<Tab, string> = {
+  Overview: '◎',
+  Plan: '✎',
+  Implement: '▶',
+  Review: '⇄',
+  Validate: '✓',
+  History: '◷',
+  Specs: '☰',
+  Settings: '⚙',
+};
 
 export function App({ api: injected }: { api?: Api }) {
   const api = useMemo(() => injected ?? createApi(), [injected]);
   const [workspace, setWorkspace] = useState<WorkspaceInfo>();
   const [error, setError] = useState<string>();
   const [change, setChange] = useState<string>();
-  const [tab, setTab] = useState<Tab>('Implement');
+  const [tab, setTab] = useState<Tab>('Overview');
   const [initializing, setInitializing] = useState(false);
   // A run to show live: one already active on first load (page refresh), or a retry started from Review.
   const [attach, setAttach] = useState<WorkspaceInfo['activeRun']>(null);
@@ -40,11 +56,10 @@ export function App({ api: injected }: { api?: Api }) {
 
   useEffect(() => {
     void refresh().then((ws) => {
-      if (!ws) return;
-      if (ws.changes.length === 0) setTab('Plan');
-      if (ws.activeRun) {
+      if (ws?.activeRun) {
         setAttach(ws.activeRun);
-        setTab(ws.activeRun.kind === 'plan' ? 'Plan' : ws.activeRun.kind === 'validate' ? 'Validate' : 'Implement');
+        const kind = ws.activeRun.kind;
+        setTab(kind === 'plan' ? 'Plan' : kind === 'validate' ? 'Validate' : kind === 'implement' ? 'Implement' : 'Overview');
       }
     });
   }, [refresh]);
@@ -61,6 +76,14 @@ export function App({ api: injected }: { api?: Api }) {
     }
   }
 
+  function opened(ws: WorkspaceInfo): void {
+    setWorkspace(ws);
+    setError(undefined);
+    setAttach(null);
+    setChange(ws.changes[0]);
+    setTab('Overview');
+  }
+
   const attachFor = (kind: 'plan' | 'implement' | 'validate'): string | undefined =>
     attach && attach.kind === kind ? attach.id : undefined;
 
@@ -75,9 +98,7 @@ export function App({ api: injected }: { api?: Api }) {
         </div>
         {workspace && (
           <div className="workspace">
-            <code className="root" title="Workspace root">
-              {workspace.root}
-            </code>
+            <RepoSwitcher api={api} root={workspace.root} onOpened={opened} />
             {workspace.hasOpenSpec && (
               <label className="change-select">
                 <span>Change</span>
@@ -105,11 +126,11 @@ export function App({ api: injected }: { api?: Api }) {
         )}
       </header>
 
-      <main>
-        {error && <p className="error">{error}</p>}
-        {!workspace && !error && <p className="muted">Loading workspace…</p>}
+      {error && <p className="error page-error">{error}</p>}
+      {!workspace && !error && <p className="muted page-error">Loading workspace…</p>}
 
-        {workspace && !workspace.hasOpenSpec && (
+      {workspace && !workspace.hasOpenSpec && (
+        <main>
           <div className="card init">
             <h2>No OpenSpec folder yet</h2>
             <p>
@@ -120,27 +141,44 @@ export function App({ api: injected }: { api?: Api }) {
               Initialize OpenSpec
             </button>
           </div>
-        )}
+        </main>
+      )}
 
-        {workspace && workspace.hasOpenSpec && (
-          <>
-            <nav className="tabs" role="tablist" aria-label="Workflow">
-              {TABS.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  role="tab"
-                  id={`tab-${t}`}
-                  aria-selected={tab === t}
-                  aria-controls={`panel-${t}`}
-                  className={tab === t ? 'active' : ''}
-                  onClick={() => setTab(t)}
-                >
-                  {t}
-                </button>
-              ))}
-            </nav>
-            {/* Panels stay mounted so a running stream survives switching tabs. */}
+      {workspace && workspace.hasOpenSpec && (
+        <div className="shell" key={workspace.root}>
+          <nav className="sidebar" role="tablist" aria-label="Workflow" aria-orientation="vertical">
+            {TABS.map((t) => (
+              <button
+                key={t}
+                type="button"
+                role="tab"
+                id={`tab-${t}`}
+                aria-selected={tab === t}
+                aria-controls={`panel-${t}`}
+                className={tab === t ? 'active' : ''}
+                onClick={() => setTab(t)}
+              >
+                <span className="tab-icon" aria-hidden="true">
+                  {TAB_ICONS[t]}
+                </span>
+                {t}
+              </button>
+            ))}
+          </nav>
+          {/* Panels stay mounted so a running stream survives switching tabs; the key resets them per repo. */}
+          <main>
+            <section role="tabpanel" id="panel-Overview" aria-labelledby="tab-Overview" hidden={tab !== 'Overview'}>
+              <OverviewScreen
+                api={api}
+                visible={tab === 'Overview'}
+                onOpenChange={(name) => {
+                  setChange(name);
+                  setTab('Implement');
+                }}
+                onGoToReview={() => setTab('Review')}
+                onChanged={() => void refresh()}
+              />
+            </section>
             <section role="tabpanel" id="panel-Plan" aria-labelledby="tab-Plan" hidden={tab !== 'Plan'}>
               <PlanScreen
                 api={api}
@@ -174,9 +212,18 @@ export function App({ api: injected }: { api?: Api }) {
             <section role="tabpanel" id="panel-Validate" aria-labelledby="tab-Validate" hidden={tab !== 'Validate'}>
               <ValidateScreen api={api} validators={workspace.config.validators} attachRunId={attachFor('validate')} />
             </section>
-          </>
-        )}
-      </main>
+            <section role="tabpanel" id="panel-History" aria-labelledby="tab-History" hidden={tab !== 'History'}>
+              <HistoryScreen api={api} visible={tab === 'History'} />
+            </section>
+            <section role="tabpanel" id="panel-Specs" aria-labelledby="tab-Specs" hidden={tab !== 'Specs'}>
+              <SpecsScreen api={api} visible={tab === 'Specs'} />
+            </section>
+            <section role="tabpanel" id="panel-Settings" aria-labelledby="tab-Settings" hidden={tab !== 'Settings'}>
+              <SettingsScreen api={api} visible={tab === 'Settings'} onSaved={() => void refresh()} />
+            </section>
+          </main>
+        </div>
+      )}
     </div>
   );
 }

@@ -14,7 +14,17 @@ describe('App shell', () => {
     expect(screen.getByRole('tab', { name: 'Implement' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Validate' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Review' })).toBeTruthy();
-    expect(screen.getAllByRole('tab')).toHaveLength(4);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent?.replace(/^\W+/, ''))).toEqual([
+      'Overview',
+      'Plan',
+      'Implement',
+      'Review',
+      'Validate',
+      'History',
+      'Specs',
+      'Settings',
+    ]);
+    expect(screen.getByRole('tab', { name: /Overview/ }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByText('/repos/demo')).toBeTruthy();
     expect((screen.getByRole('combobox', { name: 'Change' }) as HTMLSelectElement).value).toBe('demo');
     expect(screen.queryByRole('button', { name: 'Initialize OpenSpec' })).toBeNull();

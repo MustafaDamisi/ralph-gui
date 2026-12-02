@@ -40,6 +40,13 @@ export interface RunnerOptions {
   deps?: Partial<RunnerDeps>;
 }
 
+/** Extra fields a run adds to its run_finished event. */
+export interface RunExtra {
+  newChanges?: string[];
+  /** Why a run failed without throwing (e.g. archive preconditions). */
+  error?: string;
+}
+
 /** Strips characters that are special inside double quotes in sh or cmd.exe. */
 export function safeCommitMessage(text: string): string {
   return text.replace(/["`$%!\\\r\n]/g, '').replace(/\s+/g, ' ').trim();
@@ -116,7 +123,7 @@ export abstract class BaseRun implements Run {
     this.started = true;
     let status: Exclude<RunStatus, 'running'>;
     let error: string | undefined;
-    let extra: { newChanges?: string[] } = {};
+    let extra: RunExtra = {};
     try {
       const result = await this.execute();
       status = this.stopped ? 'stopped' : result.status;
@@ -137,7 +144,7 @@ export abstract class BaseRun implements Run {
     return status;
   }
 
-  protected abstract execute(): Promise<{ status: Exclude<RunStatus, 'running'>; extra?: { newChanges?: string[] } }>;
+  protected abstract execute(): Promise<{ status: Exclude<RunStatus, 'running'>; extra?: RunExtra }>;
 
   /** Runs one Claude attempt. Returns undefined when the run was stopped meanwhile. */
   protected async runClaudeAttempt(

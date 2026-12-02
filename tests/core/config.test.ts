@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONFIG, detectValidators, loadConfig } from '../../src/core/config.js';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { DEFAULT_CONFIG, configWarnings, detectValidators, loadConfig, writeConfig } from '../../src/core/config.js';
 import { tempDir, writeTree } from './helpers.js';
 
 describe('loadConfig', () => {
@@ -94,5 +96,35 @@ describe('detectValidators', () => {
       'package.json': JSON.stringify({ scripts: { lint: 'a', build: 'b', test: 'c', typecheck: 'd', dev: 'e' } }),
     });
     expect((await detectValidators(dir)).map((v) => v.id)).toEqual(['typecheck', 'test', 'lint', 'build']);
+  });
+});
+
+describe('Config editing', () => {
+  it('Valid values written as given, merged on load', async () => {
+    const dir = await tempDir();
+    await writeConfig(dir, { maxAttemptsPerTask: 3, isolation: 'none' });
+    expect(JSON.parse(await readFile(path.join(dir, '.ralph/config.json'), 'utf8'))).toEqual({ maxAttemptsPerTask: 3, isolation: 'none' });
+    const loaded = await loadConfig(dir);
+    expect(loaded.runBudgetUsd).toBe(5);
+    expect(loaded.maxAttemptsPerTask).toBe(3);
+  });
+
+  it('Invalid values rejected, file unchanged', async () => {
+    const dir = await tempDir();
+    await writeTree(dir, { '.ralph/config.json': '{"runBudgetUsd": 2}' });
+    await expect(writeConfig(dir, { permissionMode: 'bypassPermissions' })).rejects.toThrow(/permissionMode/);
+    await expect(writeConfig(dir, { runBudgetUsd: -1 })).rejects.toThrow(/runBudgetUsd/);
+    await expect(writeConfig(dir, { maxAttempts: 3 })).rejects.toThrow(/maxAttempts/);
+    await expect(writeConfig(dir, ['x'])).rejects.toThrow(/object/);
+    expect(await readFile(path.join(dir, '.ralph/config.json'), 'utf8')).toBe('{"runBudgetUsd": 2}');
+  });
+
+  it('Unrestricted shell warning', () => {
+    const warnings = configWarnings({ allowedTools: ['Read', 'Bash'] });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/Bash/);
+    expect(warnings[0]).toMatch(/unrestricted/);
+    expect(configWarnings({ allowedTools: ['Bash(*)', 'Bash(* *)', 'Bash(npm run *)'] })).toHaveLength(2);
+    expect(configWarnings({ allowedTools: [...DEFAULT_CONFIG.allowedTools] })).toEqual([]);
   });
 });

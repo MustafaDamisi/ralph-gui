@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api, ChangeInfo, RunMode, WorkspaceInfo } from '../api.js';
+import { ArchiveDialog } from '../components/ArchiveDialog.js';
 import { LogPanel } from '../components/LogPanel.js';
 import { useRun, type TaskRunStatus } from '../runState.js';
 
@@ -19,6 +20,7 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
   const [loadError, setLoadError] = useState<string>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<RunMode>('single');
+  const [archiving, setArchiving] = useState(false);
 
   const load = useCallback(
     async (keepSelection: boolean) => {
@@ -100,6 +102,9 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
               Stop
             </button>
           )}
+          <button type="button" disabled={run.running} onClick={() => setArchiving(true)}>
+            Archive change
+          </button>
         </div>
         <dl className="stats">
           <div>
@@ -119,6 +124,17 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
         </dl>
       </div>
       {run.error && <p className="error">{run.error}</p>}
+      {archiving && (
+        <ArchiveDialog
+          api={api}
+          change={change}
+          onClose={() => setArchiving(false)}
+          onArchived={() => {
+            setArchiving(false);
+            onRunFinished?.();
+          }}
+        />
+      )}
 
       <div className="split">
         <ul className="tasks card" aria-label="Tasks">

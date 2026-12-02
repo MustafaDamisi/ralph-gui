@@ -1,10 +1,13 @@
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { RalphConfig } from './config.js';
 import { buildClaudeArgs } from './claude.js';
 import type { RunStatus } from './events.js';
 import { buildPlanPrompt } from './prompts.js';
-import { BaseRun, type RunnerDeps } from './runner.js';
+import { annotateOpenTasks, ArchiveError, computeSpecMerge } from './archive.js';
+import { changeDir, listSpecFiles, readChange } from './change.js';
+import { BaseRun, type RunExtra, type RunnerDeps } from './runner.js';
 import { runValidators } from './validators.js';
 import { listChanges } from './workspace.js';
 
@@ -81,5 +84,115 @@ export class ValidateRun extends BaseRun {
       onResult: (r) => this.emit({ type: 'validator_result', ...r }),
     });
     return { status: results.every((r) => r.passed) ? 'completed' : 'failed' };
+  }
+}
+
+export interface ArchiveRunOptions {
+  root: string;
+  config: RalphConfig;
+  change: string;
+  /** Open task ids the user explicitly allows to stay open. */
+  allowOpen?: string[];
+  deps?: Partial<RunnerDeps>;
+}
+
+function localDate(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Validators → spec merge (all or nothing) → note allowed open tasks → move the change to
+ * `openspec/archive/<name>/`. Never commits.
+ */
+export class ArchiveRun extends BaseRun {
+  readonly kind = 'archive' as const;
+
+  constructor(private readonly options: ArchiveRunOptions) {
+    super(options.root, options.config, options.deps);
+  }
+
+  protected async execute(): Promise<{ status: Exclude<RunStatus, 'running'>; extra?: RunExtra }> {
+    const { change, allowOpen = [] } = this.options;
+    this.emit({ type: 'run_started', kind: 'archive', change });
+    const fail = (error: string): { status: 'failed'; extra: RunExtra } => {
+      this.emit({ type: 'log', text: error, stream: 'system' });
+      return { status: 'failed', extra: { error } };
+    };
+
+    const details = await readChange(this.root, change);
+    if (!details) return fail(`Change not found: ${change}`);
+    const open = details.tasks.filter((t) => !t.done).map((t) => t.id);
+    const notAllowed = open.filter((id) => !allowOpen.includes(id));
+    if (notAllowed.length > 0) return fail(`Open tasks must be done or explicitly allowed before archiving: ${notAllowed.join(', ')}`);
+
+    const source = changeDir(this.root, change);
+    const target = path.join(this.root, 'openspec', 'archive', change);
+    if (existsSync(target)) return fail(`openspec/archive/${change} already exists`);
+
+    const results = await runValidators(this.config.validators, {
+      cwd: this.root,
+      exec: this.deps.exec,
+      now: this.deps.now,
+      signal: this.signal,
+      onResult: (r) => this.emit({ type: 'validator_result', ...r }),
+    });
+    if (this.stopped) return { status: 'stopped' };
+    const failing = results.filter((r) => !r.passed).map((r) => r.id);
+    if (failing.length > 0) return fail(`Validators failed (${failing.join(', ')}); nothing was archived`);
+
+    // Compute the whole merge in memory first: any error leaves every file untouched.
+    const specsDir = path.join(this.root, 'openspec', 'specs');
+    const deltas = new Map<string, string>();
+    for (const rel of await listSpecFiles(this.root, change)) {
+      const domain = rel.split('/')[1];
+      if (!domain || !rel.endsWith('/spec.md') || rel.split('/').length !== 3) continue;
+      deltas.set(domain, await readFile(path.join(source, ...rel.split('/')), 'utf8'));
+    }
+    const current = new Map<string, string | undefined>();
+    for (const domain of deltas.keys()) {
+      current.set(domain, await readFile(path.join(specsDir, domain, 'spec.md'), 'utf8').catch(() => undefined));
+    }
+    const date = localDate(this.deps.now());
+    let merge;
+    try {
+      merge = computeSpecMerge(current, deltas, { change, date });
+    } catch (err) {
+      if (err instanceof ArchiveError) return fail(err.message);
+      throw err;
+    }
+
+    const written: string[] = [];
+    const tasksFile = path.join(source, 'tasks.md');
+    try {
+      for (const [domain, text] of merge.files) {
+        const file = path.join(specsDir, domain, 'spec.md');
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, text, 'utf8');
+        written.push(domain);
+      }
+      const openAllowed = open.filter((id) => allowOpen.includes(id));
+      if (openAllowed.length > 0) await writeFile(tasksFile, annotateOpenTasks(details.tasksMd, openAllowed, date), 'utf8');
+      await mkdir(path.dirname(target), { recursive: true });
+      await rename(source, target);
+    } catch (err) {
+      // Put back what was already written so a failed archive changes nothing.
+      for (const domain of written) {
+        const file = path.join(specsDir, domain, 'spec.md');
+        const original = current.get(domain);
+        if (original === undefined) await rm(path.dirname(file), { recursive: true, force: true }).catch(() => undefined);
+        else await writeFile(file, original, 'utf8').catch(() => undefined);
+      }
+      if (existsSync(tasksFile)) await writeFile(tasksFile, details.tasksMd, 'utf8').catch(() => undefined);
+      return fail(`Archive failed and was rolled back: ${(err as Error).message}`);
+    }
+
+    for (const line of merge.log) this.emit({ type: 'log', text: line, stream: 'system' });
+    this.emit({
+      type: 'log',
+      text: `Archived ${change} to openspec/archive/${change}/ and updated ${merge.files.size} spec(s). Nothing was committed.`,
+      stream: 'system',
+    });
+    return { status: 'completed' };
   }
 }

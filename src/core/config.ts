@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export interface Validator {
@@ -167,4 +167,32 @@ export async function loadConfig(root: string): Promise<RalphConfig> {
     throw new ConfigError(`.ralph/config.json is not valid JSON: ${(err as Error).message}`);
   }
   return mergeConfig(raw, detected);
+}
+
+/** The settings a user may write to `.ralph/config.json`. Anything else is rejected as a likely typo. */
+export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'validators'] as const;
+
+/**
+ * Validates `values` with the same rules as loading, then writes exactly `values` (not the merged
+ * defaults) to `.ralph/config.json`. On any error the existing file is left untouched.
+ */
+export async function writeConfig(root: string, values: unknown): Promise<void> {
+  if (!isRecord(values)) throw new ConfigError('Settings must be a JSON object');
+  const unknown = Object.keys(values).filter((k) => !(CONFIG_KEYS as readonly string[]).includes(k));
+  if (unknown.length > 0) throw new ConfigError(`Unknown setting(s): ${unknown.join(', ')}`);
+  mergeConfig(values, []);
+  const file = configPath(root);
+  await mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(values, null, 2)}\n`, 'utf8');
+  await rename(tmp, file);
+}
+
+const UNRESTRICTED_SHELL = /^Bash(\(\s*\*(\s+\*)?\s*\))?$/;
+
+/** Human-readable warnings about risky settings (currently: unrestricted shell access). */
+export function configWarnings(config: Pick<RalphConfig, 'allowedTools'>): string[] {
+  return config.allowedTools
+    .filter((tool) => UNRESTRICTED_SHELL.test(tool.trim()))
+    .map((tool) => `"${tool}" gives Claude unrestricted shell access; prefer specific commands such as "Bash(npm run *)".`);
 }

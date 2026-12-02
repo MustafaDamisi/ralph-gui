@@ -108,6 +108,33 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner) {
       return res.exitCode === 0 ? res.stdout.trim() : undefined;
     },
 
+    /** The upstream of the current branch (e.g. `origin/main`), or undefined. Local refs only. */
+    async upstream(): Promise<string | undefined> {
+      const res = await exec(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+      const name = res.stdout.trim();
+      return res.exitCode === 0 && name !== '' ? name : undefined;
+    },
+
+    /** Commits on HEAD not on `upstream` (ahead) and the reverse (behind). Never fetches. */
+    async aheadBehind(upstream: string): Promise<{ ahead: number; behind: number }> {
+      const [behind = '0', ahead = '0'] = (await must(['rev-list', '--left-right', '--count', `${upstream}...HEAD`])).trim().split(/\s+/);
+      return { ahead: Number(ahead) || 0, behind: Number(behind) || 0 };
+    },
+
+    /** Up to `n` commits from HEAD, newest first. */
+    async lastCommits(n: number): Promise<Array<{ hash: string; subject: string; author: string; date: string }>> {
+      if (!(await refExists('HEAD'))) return [];
+      const out = await must(['log', `-${n}`, '--format=%H%x1f%s%x1f%an%x1f%aI']);
+      return out
+        .split('\n')
+        .map((l) => l.replace(/\r$/, ''))
+        .filter((l) => l !== '')
+        .map((l) => {
+          const [hash = '', subject = '', author = '', date = ''] = l.split('\x1f');
+          return { hash, subject, author, date };
+        });
+    },
+
     /** Path of `cwd` relative to the repo's top folder, with a trailing slash ('' at the top). */
     async prefix(): Promise<string> {
       return (await must(['rev-parse', '--show-prefix'])).trim();
