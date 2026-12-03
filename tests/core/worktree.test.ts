@@ -43,7 +43,9 @@ describe.skipIf(!gitAvailable)('Worktrees', () => {
     await writeTree(root, { 'node_modules/pkg/index.js': 'module.exports = 1;' });
     const wt = await createTaskWorktree({ root, runId: 'r1', taskId: '1.1', commit: git(root, 'rev-parse', 'HEAD'), setup: 'link', exec: noExec });
     expect(readFileSync(path.join(wt.cwd, 'node_modules/pkg/index.js'), 'utf8')).toBe('module.exports = 1;');
-    expect(wt.exclude).toEqual([]); // already ignored by .gitignore here
+    // A Windows junction counts as a folder, so `node_modules/` in .gitignore already covers it (no explicit
+    // exclude). A POSIX symlink is not a folder to git, so it is excluded explicitly. Either way it is never staged.
+    expect(wt.exclude).toEqual(process.platform === 'win32' ? [] : ['node_modules']);
     const wtGit = createGit(wt.cwd, undefined, { exclude: wt.exclude });
     expect(await wtGit.dirtyPaths()).toEqual([]);
     await writeTree(wt.cwd, { 'a.txt': 'changed\n' });
