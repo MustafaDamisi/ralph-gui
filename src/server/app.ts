@@ -8,8 +8,8 @@ import { ConfigError, isValidModelId, configPath, configWarnings, DEFAULT_CONFIG
 import { readHistory, readRunLog, RunNotFoundError } from '../core/history.js';
 import { buildOverview } from '../core/overview.js';
 import { listSpecs, readSpec, SpecNotFoundError } from '../core/spec-index.js';
-import type { Run } from '../core/events.js';
-import { GitConflictError, GitError } from '../core/git.js';
+import type { Run, RunEvent } from '../core/events.js';
+import { createGit, GitConflictError, GitError } from '../core/git.js';
 import { checkPreconditions, PreconditionError } from '../core/isolation.js';
 import {
   acceptTask,
@@ -31,12 +31,32 @@ import { GitSetupError, initRepository, makeInitialCommit, previewInitialCommit 
 import { defaultLauncher, hasWindowsTerminal, LAUNCH_TARGETS, launchCommand, type LaunchTarget, type Launcher } from '../core/launch.js';
 import { checkResume, createRunner, resumeRunner, type RunnerDeps } from '../core/runner.js';
 import { deleteRunState, listResumable, markInterrupted, readRunState, RunStateError, type RunState } from '../core/run-state.js';
-import { ArchiveRun, PlanRun, ValidateRun } from '../core/runs.js';
+import { ArchiveRun, CommitMessageRun, PlanRun, ValidateRun } from '../core/runs.js';
+import { buildCommitDiff } from '../core/commit.js';
+import { isSuspicious } from '../core/git-setup.js';
 import { initOpenSpec, listChanges, openWorkspace } from '../core/workspace.js';
 import { streamRunEvents } from './sse.js';
 
 export const DEFAULT_PORT = 4317;
 const MAX_KEPT_RUNS = 20;
+const COMMIT_PREVIEW_TIMEOUT_MS = 60_000;
+
+/** Resolves with the run's last event (run_finished), or rejects after `ms`. */
+function waitForEnd(run: Run, ms: number): Promise<Extract<RunEvent, { type: 'run_finished' }>> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error('timeout'));
+    }, ms);
+    // The replay may deliver run_finished synchronously; unsubscribe in a microtask, after `unsubscribe` exists.
+    const unsubscribe = run.subscribe((e) => {
+      if (e.type !== 'run_finished') return;
+      clearTimeout(timer);
+      queueMicrotask(() => unsubscribe());
+      resolve(e);
+    }, 0);
+  });
+}
 
 export interface AppOptions {
   root: string;
@@ -691,6 +711,100 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
       return c.json({ commit });
     } catch (err) {
       return setupFailure(c, err);
+    }
+  });
+
+  // --- Commit with AI ------------------------------------------------------
+
+  /** Why the working tree cannot be committed from the UI right now, or undefined. */
+  async function commitRefusal(): Promise<string | undefined> {
+    const git = createGit(root, options.deps?.git);
+    if (!(await git.isRepo())) return 'This folder is not a git repository.';
+    if (!(await git.hasCommits())) return 'This repository has no commits yet: use Initialize git on Overview for the first commit.';
+    const branch = await git.currentBranch();
+    if (branch === undefined) return 'HEAD is detached. Check out a branch first.';
+    if (branch.startsWith('ralph/')) return `You are on the review branch ${branch}: finish or merge the review first.`;
+    return undefined;
+  }
+
+  app.get('/api/git/status', async (c) => {
+    const git = createGit(root, options.deps?.git);
+    if (!(await git.isRepo())) return c.json({ error: 'This folder is not a git repository.' }, 400);
+    const files = await git.dirtyFiles();
+    return c.json({
+      branch: (await git.currentBranch()) ?? null,
+      uncommitted: files.length,
+      fallbackIdentity: await git.needsFallbackIdentity(),
+      files: files.map((f) => ({ ...f, ...(isSuspicious(f.path) ? { excluded: true } : {}) })),
+    });
+  });
+
+  /** The selected files, checked against what is dirty now. */
+  async function selection(c: Context, raw: unknown, all: boolean): Promise<{ files: string[]; dirty: Awaited<ReturnType<ReturnType<typeof createGit>['dirtyFiles']>> } | Response> {
+    const dirty = await createGit(root, options.deps?.git).dirtyFiles();
+    if (raw === undefined && all) return { files: dirty.map((d) => d.path), dirty };
+    if (!Array.isArray(raw) || !raw.every((f) => typeof f === 'string')) return c.json({ error: 'files must be an array of paths' }, 400);
+    if (raw.length === 0) return c.json({ error: 'Select at least one file.' }, 400);
+    const known = new Set(dirty.map((d) => d.path));
+    const stale = (raw as string[]).filter((f) => !known.has(f));
+    if (stale.length > 0) return c.json({ error: `These files no longer have uncommitted changes: ${stale.join(', ')}` }, 400);
+    return { files: raw as string[], dirty };
+  }
+
+  app.post('/api/git/commit/preview', async (c) => {
+    const body = (await jsonBody(c)) ?? {};
+    if (body.model !== undefined && !isValidModelId(body.model)) return c.json({ error: 'Invalid model id' }, 400);
+    if (activeRun) return busy(c);
+    const refusal = await commitRefusal();
+    if (refusal) return c.json({ error: refusal }, 400);
+    const sel = await selection(c, body.files, true);
+    if (sel instanceof Response) return sel;
+    if (sel.files.length === 0) return c.json({ error: 'There is nothing to commit.' }, 400);
+    const config = await configOr400(c);
+    if (config instanceof Response) return config;
+    const diff = await buildCommitDiff(root, sel.files, sel.dirty, options.deps?.git);
+    if (diff.excluded.length === sel.files.length) {
+      return c.json({ error: 'Only files that may contain secrets are selected; they are never sent to Claude. Write the message yourself.', excluded: diff.excluded }, 400);
+    }
+    const run = new CommitMessageRun({ root, config, diff: diff.text, ...(typeof body.model === 'string' ? { model: body.model } : {}), ...(options.deps ? { deps: options.deps } : {}) });
+    launch(run);
+    let end;
+    try {
+      end = await waitForEnd(run, COMMIT_PREVIEW_TIMEOUT_MS);
+    } catch {
+      run.stop();
+      return c.json({ error: 'Claude did not answer within 60 seconds.', runId: run.id }, 504);
+    }
+    if (end.status !== 'completed' || run.message === undefined) {
+      return c.json({ error: end.error ?? `The commit message run ${end.status}.`, runId: run.id }, 502);
+    }
+    return c.json({
+      message: run.message,
+      files: sel.files,
+      excluded: diff.excluded,
+      diffStat: diff.stat,
+      model: run.model ?? null,
+      modelSource: run.modelSource,
+      costUsd: run.costUsd,
+      runId: run.id,
+    });
+  });
+
+  app.post('/api/git/commit', async (c) => {
+    const body = await jsonBody(c);
+    if (!body) return c.json({ error: 'Body must be JSON' }, 400);
+    if (typeof body.message !== 'string' || body.message.trim() === '') return c.json({ error: 'The commit message is empty.' }, 400);
+    if (activeRun) return busy(c);
+    const refusal = await commitRefusal();
+    if (refusal) return c.json({ error: refusal }, 400);
+    const sel = await selection(c, body.files, false);
+    if (sel instanceof Response) return sel;
+    try {
+      const commit = await createGit(root, options.deps?.git).commitSelected(body.message, sel.files);
+      return c.json({ commit });
+    } catch (err) {
+      if (err instanceof GitError) return c.json({ error: err.message }, 400);
+      throw err;
     }
   });
 

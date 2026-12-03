@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
-export type RunKind = 'implement' | 'plan' | 'validate' | 'archive';
+export type RunKind = 'implement' | 'plan' | 'validate' | 'archive' | 'commit-message';
 export type RunMode = 'single' | 'loop';
 export type TaskStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped' | 'conflict' | 'skipped';
 export type RunStatus = 'running' | 'completed' | 'failed' | 'blocked' | 'budget_exceeded' | 'stopped' | 'error' | 'paused' | 'interrupted';

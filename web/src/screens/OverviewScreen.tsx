@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api, Overview, ResumableRun } from '../api.js';
 import { ArchiveDialog } from '../components/ArchiveDialog.js';
+import { CommitDialog } from '../components/CommitDialog.js';
 import { ResumeBanner } from '../components/ResumeBanner.js';
 import { GitSetupCard } from '../components/GitSetupCard.js';
 
@@ -25,6 +26,7 @@ export function OverviewScreen({ api, visible, onOpenChange, onGoToReview, onCha
   const [archiving, setArchiving] = useState<string>();
   const [resumable, setResumable] = useState<ResumableRun[]>([]);
   const [resumeError, setResumeError] = useState<string>();
+  const [committing, setCommitting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -87,7 +89,27 @@ export function OverviewScreen({ api, visible, onOpenChange, onGoToReview, onCha
                   </span>
                 )}
                 <span className={g.uncommitted > 0 ? 'warn-text' : 'muted'}> · {g.uncommitted} uncommitted</span>
+                {g.uncommitted > 0 && g.lastCommits.length > 0 && (
+                  <>
+                    {' '}
+                    <button type="button" onClick={() => setCommitting(true)}>
+                      Commit with AI
+                    </button>
+                  </>
+                )}
               </p>
+              {committing && (
+                <CommitDialog
+                  api={api}
+                  root={data.root}
+                  onClose={() => setCommitting(false)}
+                  onCommitted={() => {
+                    setCommitting(false);
+                    onChanged();
+                    void load();
+                  }}
+                />
+              )}
               <ul className="commits">
                 {g.lastCommits.map((c) => (
                   <li key={c.hash}>

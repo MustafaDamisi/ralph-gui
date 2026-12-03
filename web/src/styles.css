@@ -1027,3 +1027,19 @@ input[type='number'],
   align-items: center;
   gap: 6px;
 }
+
+/* Commit with AI */
+.commit-dialog {
+  margin-top: 12px;
+}
+.commit-files {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  max-height: 220px;
+  overflow: auto;
+}
+.commit-dialog textarea {
+  width: 100%;
+  font-family: var(--mono, monospace);
+}

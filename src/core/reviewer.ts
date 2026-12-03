@@ -84,7 +84,7 @@ export function buildReviewerPrompt({ change, task, specPaths, diff: fullDiff, f
 }
 
 export function buildReviewerArgs(prompt: string, { model, maxBudgetUsd }: { model?: string | undefined; maxBudgetUsd: number }): string[] {
-  return buildClaudeArgs(prompt, { allowedTools: REVIEWER_TOOLS, ...(model ? { model } : {}) }, maxBudgetUsd);
+  return buildClaudeArgs(prompt, { allowedTools: REVIEWER_TOOLS, permissionMode: 'default', ...(model ? { model } : {}) }, maxBudgetUsd);
 }
 
 const SEVERITIES = new Set(['high', 'medium', 'low']);

@@ -3,12 +3,12 @@
 ## Purpose
 Running Claude Code headless for implement runs (single pass and loop), with budget, stop, run logs and optional checkpoint commits.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `pause-resume` (2026-12-03)._ _Updated by `token-quick-wins` (2026-12-03)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `pause-resume` (2026-12-03)._ _Updated by `token-quick-wins` (2026-12-03)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
 ### Requirement: Claude invocation
-The system MUST build the Claude CLI arguments as: `-p <prompt> --output-format stream-json --verbose --permission-mode acceptEdits --allowedTools <each configured tool>`, plus `--model <model>` when configured and `--max-budget-usd <remaining run budget>` always. The process SHALL run with `cwd` set to the workspace root. Only `src/core/claude.ts` MAY spawn the process, and it SHALL accept an injected spawn function.
+The system MUST build the Claude CLI arguments as: `-p <prompt> --output-format stream-json --verbose --permission-mode <mode> --allowedTools <each configured tool>`, plus `--model <model>` when configured and `--max-budget-usd <remaining run budget>` always. `<mode>` SHALL be `acceptEdits` for runs that edit files (implement, plan, conflict resolution) and `default` for read-only runs (reviewer, commit message). `--allowedTools` SHALL be omitted when the list is empty. The process SHALL run with `cwd` set to the workspace root. Only `src/core/claude.ts` MAY spawn the process, and it SHALL accept an injected spawn function.
 
 #### Scenario: Args built from config
 - **GIVEN** config with `allowedTools: ["Read","Edit"]`, `model: "sonnet"` and a remaining budget of 3.5
@@ -16,8 +16,12 @@ The system MUST build the Claude CLI arguments as: `-p <prompt> --output-format 
 - **THEN** they equal `["-p","P","--output-format","stream-json","--verbose","--permission-mode","acceptEdits","--allowedTools","Read","Edit","--model","sonnet","--max-budget-usd","3.5"]`
 
 #### Scenario: Never bypasses permissions
-- **WHEN** args are built for any valid config
+- **WHEN** args are built for any valid config and either permission mode
 - **THEN** they never contain "bypassPermissions" or "--dangerously-skip-permissions"
+
+#### Scenario: Read-only mode
+- **WHEN** args are built with `permissionMode: "default"` and no tools
+- **THEN** they contain `--permission-mode default` and no `--allowedTools`
 
 ### Requirement: Stream parsing
 The system MUST parse Claude's stdout line by line as JSON. Lines with `type: "assistant"` SHALL emit `log` events with the text content. A line with `type: "result"` SHALL emit a `result` event carrying `total_cost_usd` (default 0) and `is_error`. Lines that are not valid JSON SHALL emit `log` events with the raw text and SHALL NOT crash the run.

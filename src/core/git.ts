@@ -71,6 +71,35 @@ export function parseNumstat(text: string): FileStat[] {
 
 export type Git = ReturnType<typeof createGit>;
 
+export type DirtyStatus = 'M' | 'A' | 'D' | 'R' | '??';
+
+export interface DirtyFile {
+  path: string;
+  status: DirtyStatus;
+}
+
+/** Parses `git status --porcelain -z` (rename entries carry the old path in the next field). */
+export function parsePorcelainZ(out: string): DirtyFile[] {
+  const fields = out.split('\0');
+  const files: DirtyFile[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i]!;
+    if (entry.length < 4) continue;
+    const x = entry[0]!;
+    const y = entry[1]!;
+    const file = entry.slice(3);
+    if (x === 'R' || x === 'C') i += 1; // skip the original path
+    let status: DirtyStatus;
+    if (x === '?' && y === '?') status = '??';
+    else {
+      const letter = x !== ' ' ? x : y;
+      status = letter === 'A' || letter === 'D' ? letter : letter === 'R' || letter === 'C' ? 'R' : 'M';
+    }
+    files.push({ path: file, status });
+  }
+  return files;
+}
+
 export interface GitOptions {
   /** Extra paths (relative to cwd) to keep out of every add, diff and status, e.g. a linked node_modules. */
   exclude?: string[];
@@ -188,6 +217,39 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner, gitOpt
         .split('\0')
         .filter((e) => e.length > 3)
         .map((e) => e.slice(3));
+    },
+
+    /** Changed or untracked files outside `.ralph/`, with a one-letter status (`??` for untracked). */
+    async dirtyFiles(): Promise<DirtyFile[]> {
+      const out = await must(['status', '--porcelain', '-z', '--untracked-files=all', '--', ':(top)', ...EXCL]);
+      return parsePorcelainZ(out);
+    },
+
+    /** True when git has no user.email, so commits would use the Ralph GUI fallback identity. */
+    async needsFallbackIdentity(): Promise<boolean> {
+      return (await identityArgs()).length > 0;
+    },
+
+    /**
+     * Stages exactly `files` and commits only them, with hooks running (never --no-verify).
+     * A failing hook throws GitError with its output; nothing is committed then.
+     */
+    async commitSelected(message: string, files: string[]): Promise<string> {
+      const text = message.replace(/\r\n/g, '\n').trim();
+      const cut = text.indexOf('\n');
+      const subject = (cut === -1 ? text : text.slice(0, cut)).trim();
+      const body = cut === -1 ? '' : text.slice(cut + 1).trim();
+      if (subject === '') throw new GitError('The commit message is empty', ['commit'], '');
+      if (files.length === 0) throw new GitError('No files selected', ['commit'], '');
+      const specs = files.map((f) => `:(literal)${f}`);
+      await must(['add', '-A', '--', ...specs]);
+      const args = [...(await identityArgs()), 'commit', '-q', '-m', subject, ...(body ? ['-m', body] : []), '--', ...specs];
+      const res = await exec(args);
+      if (res.exitCode !== 0) {
+        const output = [res.stdout, res.stderr].map((s) => s.trim()).filter(Boolean).join('\n');
+        throw new GitError(`git commit failed${output ? `:\n${output}` : ''}`, args, res.stderr);
+      }
+      return (await must(['rev-parse', 'HEAD'])).trim();
     },
 
     async createBranch(name: string): Promise<void> {

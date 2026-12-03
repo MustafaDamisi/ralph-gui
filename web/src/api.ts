@@ -136,6 +136,32 @@ export class ApiError extends Error {
   }
 }
 
+export interface GitFileStatus {
+  path: string;
+  status: 'M' | 'A' | 'D' | 'R' | '??';
+  /** Likely secret: never sent to Claude, unchecked by default. */
+  excluded?: boolean;
+}
+
+export interface GitStatusInfo {
+  branch: string | null;
+  uncommitted: number;
+  /** No git identity: commits would use Ralph GUI <ralph-gui@localhost>. */
+  fallbackIdentity: boolean;
+  files: GitFileStatus[];
+}
+
+export interface CommitPreview {
+  message: string;
+  files: string[];
+  excluded: string[];
+  diffStat: string;
+  model: string | null;
+  modelSource: 'picker' | 'settings' | 'default';
+  costUsd: number;
+  runId: string;
+}
+
 export interface Api {
   getWorkspace(): Promise<WorkspaceInfo>;
   initWorkspace(): Promise<WorkspaceInfo>;
@@ -145,6 +171,11 @@ export interface Api {
   startRun(change: string, taskIds: string[], mode: RunMode, model?: string, agents?: number): Promise<{ runId: string }>;
   startValidate(): Promise<{ runId: string }>;
   stopRun(runId: string): Promise<void>;
+  getGitStatus(): Promise<GitStatusInfo>;
+  /** Asks Claude for a commit message for the selected files; never commits. */
+  previewCommitMessage(files: string[], model?: string): Promise<CommitPreview>;
+  /** Commits exactly `files` with `message` (hooks run). */
+  commitFiles(message: string, files: string[]): Promise<{ commit: string }>;
   /** Implement runs: pause after the current attempt, or at once with `now`. */
   pauseRun(runId: string, now?: boolean): Promise<void>;
   resumeRun(runId: string): Promise<{ runId: string }>;
@@ -326,6 +357,9 @@ export function createApi(deps: ApiDeps = {}): Api {
       await send('POST', `/api/runs/${encodeURIComponent(runId)}/discard`);
     },
     listResumable: () => request('/api/runs/resumable'),
+    getGitStatus: () => request('/api/git/status'),
+    previewCommitMessage: (files, model) => send('POST', '/api/git/commit/preview', model ? { files, model } : { files }),
+    commitFiles: (message, files) => send('POST', '/api/git/commit', { message, files }),
     subscribe(runId, onEvent) {
       if (!ES) throw new Error('EventSource is not available');
       const source = new ES(`/api/runs/${encodeURIComponent(runId)}/events`);

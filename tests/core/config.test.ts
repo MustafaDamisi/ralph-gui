@@ -49,6 +49,15 @@ describe('loadConfig', () => {
     expect((await loadConfig(dir)).isolation).toBe('none');
   });
 
+  it('Commit model: optional, validated', async () => {
+    const dir = await tempDir();
+    expect((await loadConfig(dir)).commitModel).toBeUndefined();
+    await writeTree(dir, { '.ralph/config.json': '{"commitModel": "haiku"}' });
+    expect((await loadConfig(dir)).commitModel).toBe('haiku');
+    await writeTree(dir, { '.ralph/config.json': '{"commitModel": "a b"}' });
+    await expect(loadConfig(dir)).rejects.toThrow(/commitModel/);
+  });
+
   it('Bad fail-fast value refused', async () => {
     const dir = await tempDir();
     await writeTree(dir, { '.ralph/config.json': '{"failFastValidators": "yes"}' });

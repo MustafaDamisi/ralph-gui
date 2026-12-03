@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { RalphConfig } from './config.js';
 import { buildClaudeArgs } from './claude.js';
 import type { RunStatus } from './events.js';
-import { buildPlanPrompt } from './prompts.js';
+import { buildCommitMessagePrompt, buildPlanPrompt, parseCommitMessage } from './prompts.js';
 import { annotateOpenTasks, ArchiveError, computeSpecMerge } from './archive.js';
 import { changeDir, listSpecFiles, readChange } from './change.js';
 import { BaseRun, type RunExtra, type RunnerDeps } from './runner.js';
@@ -58,6 +58,64 @@ export class PlanRun extends BaseRun {
       this.emit({ type: 'log', text: 'Claude finished but no new change folder with a tasks.md was found.', stream: 'system' });
     }
     return { status: outcome.isError || newChanges.length === 0 ? 'failed' : 'completed', extra: { newChanges } };
+  }
+}
+
+export const COMMIT_MESSAGE_BUDGET_USD = 0.1;
+
+export type ModelSource = 'picker' | 'settings' | 'default';
+
+/** The commit-message model: the dialog's picker, then `commitModel` from Settings, then Claude Code's default. */
+export function resolveCommitModel(config: Pick<RalphConfig, 'commitModel'>, picker?: string): { model: string | undefined; source: ModelSource } {
+  if (picker) return { model: picker, source: 'picker' };
+  if (config.commitModel) return { model: config.commitModel, source: 'settings' };
+  return { model: undefined, source: 'default' };
+}
+
+/** One read-only Claude call: no tools, permission mode `default`, a $0.10 budget. */
+export function buildCommitMessageArgs(diff: string, model: string | undefined): string[] {
+  return buildClaudeArgs(buildCommitMessagePrompt(diff), { allowedTools: [], permissionMode: 'default', ...(model ? { model } : {}) }, COMMIT_MESSAGE_BUDGET_USD);
+}
+
+export interface CommitMessageRunOptions {
+  root: string;
+  config: RalphConfig;
+  /** The diff text from buildCommitDiff (never containing excluded files). */
+  diff: string;
+  /** The dialog's model choice, if any. */
+  model?: string;
+  deps?: Partial<RunnerDeps>;
+}
+
+/** Commit with AI, step 1: asks Claude for a commit message. Never commits anything. */
+export class CommitMessageRun extends BaseRun {
+  readonly kind = 'commit-message' as const;
+  /** The parsed message once the run completed. */
+  message: string | undefined;
+  costUsd = 0;
+  readonly model: string | undefined;
+  readonly modelSource: ModelSource;
+
+  constructor(private readonly options: CommitMessageRunOptions) {
+    super(options.root, options.config, options.deps);
+    const resolved = resolveCommitModel(options.config, options.model);
+    this.model = resolved.model;
+    this.modelSource = resolved.source;
+  }
+
+  protected async execute(): Promise<{ status: Exclude<RunStatus, 'running'>; extra?: RunExtra }> {
+    this.emit({ type: 'run_started', kind: 'commit-message', budgetUsd: COMMIT_MESSAGE_BUDGET_USD, ...(this.model ? { model: this.model } : {}) });
+    if (this.options.diff.trim() === '') return { status: 'failed', extra: { error: 'Nothing to describe: the selected changes have no diff.' } };
+    this.emit({ type: 'attempt_started', attempt: 1 });
+    const outcome = await this.runClaudeAttempt(buildCommitMessageArgs(this.options.diff, this.model), undefined, 1);
+    if (outcome === undefined) return { status: 'stopped' };
+    this.costUsd = outcome.costUsd;
+    const message = parseCommitMessage(outcome.text);
+    if (outcome.isError || message === '') {
+      return { status: 'failed', extra: { error: outcome.isError ? (outcome.text ?? 'Claude returned an error') : 'Claude returned an empty message' } };
+    }
+    this.message = message;
+    return { status: 'completed' };
   }
 }
 

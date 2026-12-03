@@ -128,6 +128,32 @@ export function buildConflictPrompt({ change, task, files, specPaths, validators
   ].join('\n');
 }
 
+/** One short Claude call that writes a Conventional Commits message for the given diff. */
+export function buildCommitMessagePrompt(diff: string): string {
+  return [
+    'Write a git commit message for the changes below.',
+    '',
+    '## Rules',
+    '- Use Conventional Commits: `type(optional scope): subject`.',
+    '- type is one of: feat, fix, docs, style, refactor, test, chore.',
+    '- The subject line is at most 72 characters, imperative mood, no trailing period.',
+    '- After a blank line, 2 to 6 bullet lines (`- ...`) saying what changed and why.',
+    '- Do not mention AI, Claude or Ralph GUI.',
+    '- Reply with ONLY the commit message: no preamble, no explanation, no code fences.',
+    '',
+    '## Changes',
+    diff,
+  ].join('\n');
+}
+
+/** The commit message from Claude's answer: trimmed, with surrounding code fences removed. */
+export function parseCommitMessage(text: string | undefined): string {
+  let t = (text ?? '').replace(/\r\n/g, '\n').trim();
+  const fenced = /^```[a-z]*\n([\s\S]*?)\n?```$/i.exec(t);
+  if (fenced) t = fenced[1]!.trim();
+  return t;
+}
+
 export interface PlanPromptInput {
   idea: string;
   projectMd?: string;

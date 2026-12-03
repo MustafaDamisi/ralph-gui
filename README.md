@@ -59,6 +59,25 @@ The **Terminal** tab gives you up to 4 real shell sessions (PowerShell on Window
 
 Click the repository path in the header to switch repos without restarting: pick one of your 10 most recent repos or paste a folder path. Switching is refused while a run is active. The recent list lives in `~/.ralph-gui/recent.json` (set `RALPH_GUI_HOME` to keep it elsewhere). The server still only listens on `127.0.0.1` and never lists your filesystem.
 
+## Commit with AI
+
+When the repository has uncommitted changes, Overview shows **Commit with AI**. It works in two steps, and nothing is committed until you click **Commit**:
+
+1. **Generate message** (read-only): tick the files to include, then one short Claude call writes a Conventional Commits message (`type(scope): subject`, at most 72 characters, plus 2–6 bullets) from their diff. Edit it freely, or **Regenerate**. The dialog shows the cost of the call (budget $0.10), and the call appears in History as a `commit-message` run.
+2. **Commit**: stages exactly the ticked files and commits only them, with your git hooks running. If a hook fails, its output is shown and nothing is committed.
+
+**Never sent to Claude:** files that may contain secrets (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*.json`). They're listed as "excluded from AI preview" and unchecked; tick one only if you really mean to commit it. Lockfiles and binary files appear only by name in the summary, and the diff is cut at 8,000 characters. `.ralph/` and ignored files are never listed.
+
+**Model:** the dialog's model picker (remembered per repo), then `commitModel` in Settings / `.ralph/config.json`, then Claude Code's default. The dialog says which one it used. The call has no tools and runs with `--permission-mode default`, so it can only read the diff it is given. The reviewer agent runs with `--permission-mode default` too, since it only reads files.
+
+Commit with AI is refused while a run is active, on a detached HEAD, on a `ralph/…` review branch (finish or merge the review first), and in a repository with no commits (use **Initialize git** instead). If git has no name or email set, the dialog warns that the commit will be authored by `Ralph GUI <ralph-gui@localhost>`.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /api/git/status` | Branch, uncommitted files with their status, and which are excluded. |
+| `POST /api/git/commit/preview` | `{ files?, model? }` → the generated `message`, `excluded`, `diffStat`, `model`, `modelSource`, `costUsd`. Never commits. |
+| `POST /api/git/commit` | `{ message, files }` → `{ commit }`. Never calls Claude; 400 with the hook output when a hook fails. |
+
 ## Implement modes
 
 | Mode                 | What happens per selected task                                                                                                                                                                                                                                                                        |
@@ -184,6 +203,7 @@ All keys are optional and merged over these defaults:
 | `editor`             | Command for **Open in… → Editor** (default `code`). Must be a plain command name such as `cursor`; no arguments or paths. |
 | `reviewer`           | `"off"` (default), `"advisory"` or `"blocking"`; see **Reviewer agent**. |
 | `reviewerModel`      | Model for the reviewer (default: the run's model). |
+| `commitModel`        | Model for **Commit with AI** (default: Claude Code's default). |
 | `terminal`           | `false` disables the built-in Terminal tab for this repo (default `true`). |
 | `maxConflictRetries` | Parallel agents: landing conflicts a task may resolve before it ends `conflict` (0-10, default 3). Separate from `maxAttemptsPerTask`. |
 | `worktreeSetup`      | Parallel agents: `"link"` (default) links `node_modules` into each worktree, `"none"`, or a setup command such as `"npm ci"`. |

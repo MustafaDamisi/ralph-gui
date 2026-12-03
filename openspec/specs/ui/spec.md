@@ -3,7 +3,7 @@
 ## Purpose
 The browser UI: app shell plus the Plan, Implement and Validate screens.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `pause-resume` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-built-in-terminal` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `pause-resume` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-built-in-terminal` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -239,3 +239,23 @@ While an implement run is active, Implement MUST show "Pause" next to "Stop". Af
 - **GIVEN** `GET /api/runs/resumable` returns an interrupted run for change `demo` with $3.80 remaining
 - **WHEN** Overview renders
 - **THEN** a banner mentions "interrupted", "demo" and "$3.80", with "Resume" and "Discard" buttons
+
+### Requirement: Commit dialog
+When the overview's `git.uncommitted` is above 0, the Repository card MUST show "Commit with AI". It opens a dialog with:
+- the dirty files as checkboxes (all checked except excluded files, which are labeled "excluded from AI preview");
+- a model control (Default / Opus / Sonnet / Haiku / Custom) with the line "Using <model> (<source>)";
+- "Generate message", an editable message textarea, "Regenerate", and the cost of the last preview;
+- "Commit" (disabled until a message exists) and "Cancel";
+- the note "Hooks will run. Nothing is committed until you click Commit.", plus a warning when the fallback identity will be used.
+
+The subject line SHALL show its length and turn into a warning above 72 characters (not blocked). After a commit, Overview SHALL reload.
+
+#### Scenario: Edit and commit selected files
+- **GIVEN** dirty `a.txt` and `b.txt` and a mocked preview answering "feat: x"
+- **WHEN** the user unticks `b.txt`, clicks "Generate message", changes the text to "fix: y" and clicks "Commit"
+- **THEN** preview was called with `{"files":["a.txt"]}` and commit with body `{"message":"fix: y","files":["a.txt"]}`
+
+#### Scenario: Hidden when clean, Cancel commits nothing
+- **GIVEN** `uncommitted: 0`, then separately an open dialog
+- **WHEN** the screen renders, and the user clicks "Cancel"
+- **THEN** there is no "Commit with AI" button in the first case, and no commit request in the second

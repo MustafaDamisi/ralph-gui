@@ -36,7 +36,8 @@ describe('Reviewer invocation', () => {
     expect(tools).toEqual(['Read', 'Glob', 'Grep']);
     expect(args.join(' ')).toContain('--model haiku');
     expect(args.slice(-2)).toEqual(['--max-budget-usd', '1.5']);
-    expect(args).toContain('acceptEdits');
+    expect(args.join(' ')).toContain('--permission-mode default');
+    expect(args).not.toContain('acceptEdits');
   });
 
   it('Long diff truncated; prompt has task, specs and format', () => {

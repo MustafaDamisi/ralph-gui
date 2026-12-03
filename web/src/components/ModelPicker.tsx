@@ -8,11 +8,12 @@ export interface ModelChoice {
 }
 
 const PRESETS: ModelPreset[] = ['default', 'opus', 'sonnet', 'haiku', 'custom'];
-const storageKey = (root: string): string => `ralph.model.${root}`;
+/** `ralph.model.<root>` for runs; a scope gives a separate choice, e.g. `ralph.model.commit.<root>`. */
+const storageKey = (root: string, scope?: string): string => (scope ? `ralph.model.${scope}.${root}` : `ralph.model.${root}`);
 
-function readChoice(root: string): ModelChoice {
+function readChoice(root: string, scope?: string): ModelChoice {
   try {
-    const raw: unknown = JSON.parse(globalThis.localStorage?.getItem(storageKey(root)) ?? 'null');
+    const raw: unknown = JSON.parse(globalThis.localStorage?.getItem(storageKey(root, scope)) ?? 'null');
     if (raw && typeof raw === 'object' && PRESETS.includes((raw as ModelChoice).preset)) {
       return { preset: (raw as ModelChoice).preset, custom: String((raw as ModelChoice).custom ?? '') };
     }
@@ -30,18 +31,18 @@ export function modelOf(choice: ModelChoice): string | undefined {
 }
 
 /** Model choice remembered per workspace root in localStorage. */
-export function useModelChoice(root: string): [ModelChoice, (c: ModelChoice) => void] {
-  const [choice, setChoice] = useState<ModelChoice>(() => readChoice(root));
+export function useModelChoice(root: string, scope?: string): [ModelChoice, (c: ModelChoice) => void] {
+  const [choice, setChoice] = useState<ModelChoice>(() => readChoice(root, scope));
   const update = useCallback(
     (next: ModelChoice) => {
       setChoice(next);
       try {
-        globalThis.localStorage?.setItem(storageKey(root), JSON.stringify(next));
+        globalThis.localStorage?.setItem(storageKey(root, scope), JSON.stringify(next));
       } catch {
         // storage full or disabled: the choice still applies to this page
       }
     },
-    [root],
+    [root, scope],
   );
   return [choice, update];
 }

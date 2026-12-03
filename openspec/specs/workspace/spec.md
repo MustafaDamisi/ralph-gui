@@ -3,7 +3,7 @@
 ## Purpose
 Opening a target repository, initializing OpenSpec in it, loading its `.ralph/config.json` with safe defaults, and detecting validators.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `token-quick-wins` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `token-quick-wins` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -127,3 +127,11 @@ The config MUST accept an optional `worktreeSetup` string, default `"link"`, whe
 - **GIVEN** no config, and separately `{"worktreeSetup": "npm ci"}`
 - **WHEN** config is loaded
 - **THEN** the first has `worktreeSetup: "link"` and the second `"npm ci"`
+
+### Requirement: Commit model setting
+The config MUST accept an optional `commitModel` (a model id as accepted for runs, no default). It SHALL be rejected with an error naming the key when invalid, and accepted by `writeConfig`.
+
+#### Scenario: Optional, validated
+- **GIVEN** no config, then `{"commitModel": "haiku"}`, then `{"commitModel": "a b"}`
+- **WHEN** config is loaded
+- **THEN** the first has no `commitModel`, the second has `haiku`, and the third throws mentioning "commitModel"

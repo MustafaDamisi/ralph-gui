@@ -24,6 +24,8 @@ export interface RalphConfig {
   reviewer: ReviewerMode;
   /** Model for the reviewer; defaults to the run's model. */
   reviewerModel?: string;
+  /** Model for Commit with AI; unset means Claude Code's default. */
+  commitModel?: string;
   /** Built-in terminal tab enabled for this repo. */
   terminal: boolean;
   /** Parallel agents: "link" node_modules, "none", or a setup command run in each worktree. */
@@ -152,6 +154,10 @@ export function mergeConfig(raw: unknown, detected: Validator[]): RalphConfig {
     if (!isValidModelId(raw.reviewerModel)) throw new ConfigError('reviewerModel must be a model id such as "haiku"');
     config.reviewerModel = raw.reviewerModel;
   }
+  if ('commitModel' in raw && raw.commitModel !== undefined && raw.commitModel !== null) {
+    if (!isValidModelId(raw.commitModel)) throw new ConfigError('commitModel must be a model id such as "haiku"');
+    config.commitModel = raw.commitModel;
+  }
   if ('maxConflictRetries' in raw) {
     const n = raw.maxConflictRetries;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 10) throw new ConfigError('maxConflictRetries must be an integer from 0 to 10');
@@ -225,7 +231,7 @@ export async function loadConfig(root: string): Promise<RalphConfig> {
 }
 
 /** The settings a user may write to `.ralph/config.json`. Anything else is rejected as a likely typo. */
-export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'failFastValidators', 'validators'] as const;
+export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'commitModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'failFastValidators', 'validators'] as const;
 
 /** Model ids accepted for runs: Claude Code aliases (opus, sonnet, haiku) or full ids. */
 export function isValidModelId(model: unknown): model is string {

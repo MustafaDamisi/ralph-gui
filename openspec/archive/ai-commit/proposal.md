@@ -33,3 +33,10 @@ No push, PR, amend, rebase or signing; no per-file messages; no automatic commit
 - **Secrets leaking into the prompt.** Mitigation: the secret patterns are excluded from the diff and the untracked-file reads; a test asserts the fake Claude never receives them.
 - **A stale selection** (a file changed or committed elsewhere after preview). Mitigation: Commit re-checks that every selected file is still dirty and refuses otherwise.
 - **Hooks that modify files** (formatters). They run as in any normal `git commit`; the result is whatever git produces, and the dialog shows hook output on failure.
+
+## Implementation notes
+- `commitSelected` stages with `git add -A -- :(literal)<file>…` and commits with `git commit -- <files>`, so files the user had staged earlier but didn't tick stay out of the commit. Hook failures report git's stdout and stderr together (hooks usually print to stdout).
+- `GET /api/git/status` also returns `fallbackIdentity`, which the dialog uses for its identity warning.
+- Preview refuses (400) when only excluded files are selected: they are never sent to Claude, so there is nothing to describe. A Claude error or empty answer is 502; no answer within 60 s is 504 (the run is stopped).
+- The Commit with AI button is shown only when the repo already has commits (a repo without commits gets the existing Initialize git card).
+- `useModelChoice(root, scope)` gained an optional scope; the dialog uses `ralph.model.commit.<root>`.

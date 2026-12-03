@@ -8,9 +8,13 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 
+/** `acceptEdits` for runs that edit files; `default` for read-only runs (in -p mode it denies anything not allowed). */
+export type PermissionMode = 'acceptEdits' | 'default';
+
 export interface ClaudeArgsOptions {
   allowedTools: readonly string[];
   model?: string;
+  permissionMode?: PermissionMode;
 }
 
 /** Formats a USD amount without float noise (5 - 0.6 - 0.6 → "3.8"). */
@@ -19,7 +23,7 @@ export function formatUsd(value: number): string {
 }
 
 export function buildClaudeArgs(prompt: string, options: ClaudeArgsOptions, maxBudgetUsd: number): string[] {
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits'];
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', options.permissionMode ?? 'acceptEdits'];
   if (options.allowedTools.length > 0) args.push('--allowedTools', ...options.allowedTools);
   if (options.model) args.push('--model', options.model);
   args.push('--max-budget-usd', formatUsd(maxBudgetUsd));

@@ -39,11 +39,20 @@ describe('Claude invocation', () => {
     expect(args.slice(-2)).toEqual(['--max-budget-usd', '3.8']);
   });
 
+  it('Read-only mode', () => {
+    const args = buildClaudeArgs('P', { allowedTools: [], permissionMode: 'default' }, 0.1);
+    expect(args.join(' ')).toContain('--permission-mode default');
+    expect(args).not.toContain('--allowedTools');
+    expect(args).not.toContain('acceptEdits');
+  });
+
   it('Never bypasses permissions', () => {
     const configs = [
       { allowedTools: DEFAULT_CONFIG.allowedTools },
       { allowedTools: [] as string[], model: 'opus' },
       { allowedTools: ['Read', 'Bash(npm run *)'], model: 'sonnet' },
+      { allowedTools: ['Read'], permissionMode: 'default' as const },
+      { allowedTools: [] as string[], permissionMode: 'acceptEdits' as const },
     ];
     for (const c of configs) {
       const args = buildClaudeArgs('do things', c, 1);
