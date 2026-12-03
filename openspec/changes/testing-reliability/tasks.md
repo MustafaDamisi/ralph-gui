@@ -31,7 +31,7 @@ Start after `pause-resume` and `history-cost` are archived (E2E scenarios 2 and 
 
 ## B. CI and coverage thresholds
 - [x] 3.1 Coverage thresholds and the CI workflow
-  - **Status:** marked done at the owner's request (2026-12-03). `npm run test:coverage` passes locally with the thresholds; the first CI run is checked after the push.
+  - **Status:** marked done at the owner's request (2026-12-03). `npm run test:coverage` passes locally with the thresholds; first green CI run: https://github.com/MustafaDamisi/ralph-gui/actions/runs/47110203437 (Node 22 + 24 tests with coverage, then e2e). The first two runs failed: a Windows-only test assumption (fixed) and Node 20, which the dev toolchain doesn't support (matrix changed to 22/24).
   - **Implementation:** thresholds in `vitest.config.ts` (lines 70 / functions 70 / branches 60 on `src/core/**` and `src/server/**`, or the measured values if lower, noted here); `.github/workflows/ci.yml` (matrix Node 20/22: `npm ci`, typecheck, lint, `test:coverage`, build; a separate e2e job on ubuntu after it).
   - **Files:** vitest.config.ts, .github/workflows/ci.yml
   - **After:** 2.1
