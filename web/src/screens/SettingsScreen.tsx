@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api, ConfigInfo, ConfigValues, ValidatorInfo } from '../api.js';
+import { notificationsSupported, notifyEnabled, setNotifyEnabled } from '../signals.js';
 import { LANGUAGE_NAMES, LANGUAGES, noValidatorsMessage, type KnownLanguage } from '../../../src/core/language-names.js';
 
 interface Form {
@@ -69,6 +70,7 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [notify, setNotify] = useState(notifyEnabled);
 
   const apply = useCallback((next: ConfigInfo) => {
     setInfo(next);
@@ -115,6 +117,23 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
         void save(changedValues(form, info.defaults));
       }}
     >
+      <div className="card">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={notify}
+            disabled={!notificationsSupported()}
+            onChange={(e) => {
+              const want = e.target.checked;
+              void setNotifyEnabled(want).then(setNotify);
+            }}
+          />
+          Notify when a run finishes{' '}
+          <span className="muted">
+            {notificationsSupported() ? '(this browser only; shown when the tab is in the background)' : '(this browser does not support notifications)'}
+          </span>
+        </label>
+      </div>
       <p className="muted">
         Saved to <code>.ralph/config.json</code> in this repository. Only values that differ from the defaults are written.
       </p>

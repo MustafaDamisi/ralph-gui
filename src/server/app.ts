@@ -3,7 +3,8 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { isValidChangeName, readChange, resolveInsideChange } from '../core/change.js';
+import { contextPaths, isValidChangeName, readChange, resolveInsideChange, tasksPath } from '../core/change.js';
+import { deleteTask, insertTask, moveTask, parseTasks, TaskEditError, updateTask, type Task } from '../core/tasks-file.js';
 import { ConfigError, isValidModelId, configPath, configWarnings, DEFAULT_CONFIG, detectValidators, loadConfig, writeConfig, type RalphConfig } from '../core/config.js';
 import {
   deleteRun,
@@ -42,9 +43,10 @@ import { readRecent, recordRecent } from '../core/recent.js';
 import { TerminalLimitError, TerminalManager, TerminalNotFoundError, TerminalUnavailableError, type TerminalEvent } from '../core/terminal.js';
 import { GitSetupError, initRepository, makeInitialCommit, previewInitialCommit } from '../core/git-setup.js';
 import { defaultLauncher, hasWindowsTerminal, LAUNCH_TARGETS, launchCommand, type LaunchTarget, type Launcher } from '../core/launch.js';
-import { checkResume, createRunner, resumeRunner, type RunnerDeps } from '../core/runner.js';
+import { checkResume, createRunner, implementPromptFor, resumeRunner, type RunnerDeps } from '../core/runner.js';
 import { deleteRunState, listResumable, markInterrupted, readRunState, RunStateError, type RunState } from '../core/run-state.js';
-import { ArchiveRun, CommitMessageRun, PlanRun, ValidateRun } from '../core/runs.js';
+import { ArchiveRun, CommitMessageRun, computeChangeMerge, PlanRun, planPromptFor, ValidateRun } from '../core/runs.js';
+import { ArchiveError } from '../core/archive.js';
 import { buildCommitDiff } from '../core/commit.js';
 import { isSuspicious } from '../core/git-setup.js';
 import { initOpenSpec, listChanges, openWorkspace } from '../core/workspace.js';
@@ -53,6 +55,7 @@ import { streamRunEvents } from './sse.js';
 export const DEFAULT_PORT = 4317;
 const MAX_KEPT_RUNS = 20;
 const COMMIT_PREVIEW_TIMEOUT_MS = 60_000;
+const EXTRA_INSTRUCTIONS_MAX = 4000;
 const RUN_KINDS = ['implement', 'plan', 'validate', 'archive', 'commit-message'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -282,6 +285,151 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
 
   // --- runs --------------------------------------------------------------
 
+  // --- task editing ------------------------------------------------------
+
+  /** `After:` problems worth telling the user about (never blocking). */
+  function taskWarnings(tasks: Task[]): string[] {
+    const ids = new Set(tasks.map((t) => t.id));
+    const position = new Map(tasks.map((t, i) => [t.id, i] as const));
+    const out: string[] = [];
+    for (const t of tasks) {
+      for (const dep of t.after ?? []) {
+        if (!ids.has(dep)) out.push(`${t.id} has After: ${dep}, but there is no task ${dep}.`);
+        else if (position.get(dep)! > position.get(t.id)!) out.push(`${t.id} comes before ${dep}, but its After: hint says it runs after ${dep}.`);
+      }
+    }
+    return out;
+  }
+
+  /** Reads tasks.md, applies `edit`, writes it back. Refused while a run is active. */
+  async function editTasks(c: Context, edit: (md: string) => { markdown: string; extra?: Record<string, unknown>; warnings?: string[] } | Response | Promise<{ markdown: string; extra?: Record<string, unknown>; warnings?: string[] } | Response>, status: 200 | 201 = 200): Promise<Response> {
+    const name = c.req.param('name') ?? '';
+    if (!isValidChangeName(name)) return c.json({ error: 'Invalid change name' }, 400);
+    if (activeRun) return c.json({ error: 'A run is active; edit tasks when it has finished.', activeRunId: activeRun.id }, 409);
+    const file = tasksPath(root, name);
+    let markdown: string;
+    try {
+      markdown = await readFile(file, 'utf8');
+    } catch {
+      return c.json({ error: `Change not found: ${name}` }, 404);
+    }
+    let result;
+    try {
+      result = await edit(markdown);
+    } catch (err) {
+      if (err instanceof TaskEditError) return c.json({ error: err.message }, /^Unknown task id/.test(err.message) ? 404 : 400);
+      throw err;
+    }
+    if (result instanceof Response) return result;
+    await writeFile(file, result.markdown, 'utf8');
+    const tasks = parseTasks(result.markdown);
+    return c.json({ ...result.extra, tasks, warnings: [...(result.warnings ?? []), ...taskWarnings(tasks)] }, status);
+  }
+
+  const optionalString = (v: unknown): v is string | undefined => v === undefined || typeof v === 'string';
+
+  app.patch('/api/changes/:name/tasks/:taskId', async (c) => {
+    const body = await jsonBody(c);
+    if (!body || !optionalString(body.title) || !optionalString(body.body) || (body.title === undefined && body.body === undefined)) {
+      return c.json({ error: 'Send { title?, body? } with at least one of them' }, 400);
+    }
+    const id = c.req.param('taskId');
+    return editTasks(c, (md) => {
+      const markdown = updateTask(md, id, { ...(body.title !== undefined ? { title: body.title as string } : {}), ...(body.body !== undefined ? { body: body.body as string } : {}) });
+      return { markdown, extra: { task: parseTasks(markdown).find((t) => t.id === id) } };
+    });
+  });
+
+  app.post('/api/changes/:name/tasks', async (c) => {
+    const body = await jsonBody(c);
+    if (!body || typeof body.title !== 'string' || !optionalString(body.body) || !optionalString(body.section)) {
+      return c.json({ error: 'Send { title, body?, section? }' }, 400);
+    }
+    return editTasks(
+      c,
+      (md) => {
+        const { markdown, id } = insertTask(md, { title: body.title as string, ...(body.body ? { body: body.body as string } : {}), ...(body.section ? { section: body.section as string } : {}) });
+        return { markdown, extra: { task: parseTasks(markdown).find((t) => t.id === id) } };
+      },
+      201,
+    );
+  });
+
+  app.delete('/api/changes/:name/tasks/:taskId', async (c) => {
+    const name = c.req.param('name');
+    const id = c.req.param('taskId');
+    return editTasks(c, async (md) => {
+      const task = parseTasks(md).find((t) => t.id === id);
+      if (!task) throw new TaskEditError(`Unknown task id: ${id}`);
+      if (task.done) return c.json({ error: `Task ${id} is done; it cannot be deleted (its commit is part of the history).` }, 400);
+      const inReview = (await loadSessions(root)).some((s) => s.status === 'pending' && s.tasks.some((t) => t.change === name && t.taskId === id));
+      if (inReview) return c.json({ error: `Task ${id} is in a pending review; accept or reject it in the Review tab first.` }, 400);
+      const dependents = parseTasks(md).filter((t) => t.after?.includes(id)).map((t) => t.id);
+      const warnings = dependents.length > 0 ? [`${dependents.join(', ')} depend${dependents.length === 1 ? 's' : ''} on ${id} (After: hint); update or remove that hint.`] : [];
+      return { markdown: deleteTask(md, id), warnings };
+    });
+  });
+
+  app.post('/api/changes/:name/tasks/:taskId/move', async (c) => {
+    const body = await jsonBody(c);
+    if (body?.direction !== 'up' && body?.direction !== 'down') return c.json({ error: 'direction must be "up" or "down"' }, 400);
+    const id = c.req.param('taskId');
+    return editTasks(c, (md) => ({ markdown: moveTask(md, id, body.direction as 'up' | 'down') }));
+  });
+
+  // --- prompt previews ---------------------------------------------------
+
+  app.post('/api/plan/preview', async (c) => {
+    const body = await jsonBody(c);
+    const idea = body?.idea;
+    if (typeof idea !== 'string' || idea.trim() === '') return c.json({ error: 'idea must be a non-empty string' }, 400);
+    return c.json({ prompt: await planPromptFor(root, idea) });
+  });
+
+  /** `extraInstructions` from a run request: undefined, a string, or the 400 message. */
+  function extraOf(value: unknown): { extra?: string } | string {
+    if (value === undefined || value === null || value === '') return {};
+    if (typeof value !== 'string') return 'extraInstructions must be a string';
+    if (value.length > EXTRA_INSTRUCTIONS_MAX) return `extraInstructions must be at most ${EXTRA_INSTRUCTIONS_MAX} characters`;
+    return value.trim() === '' ? {} : { extra: value };
+  }
+
+  app.post('/api/runs/preview', async (c) => {
+    const body = await jsonBody(c);
+    if (!body) return c.json({ error: 'Body must be JSON' }, 400);
+    const { change, taskIds } = body;
+    if (typeof change !== 'string' || !isValidChangeName(change)) return c.json({ error: 'change is required' }, 400);
+    if (!Array.isArray(taskIds) || taskIds.length === 0 || !taskIds.every((t) => typeof t === 'string')) return c.json({ error: 'taskIds must be a non-empty array of strings' }, 400);
+    const extra = extraOf(body.extraInstructions);
+    if (typeof extra === 'string') return c.json({ error: extra }, 400);
+    const details = await readChange(root, change);
+    if (!details) return c.json({ error: `Change not found: ${change}` }, 404);
+    if (body.reviewerNote !== undefined && typeof body.reviewerNote !== 'string') return c.json({ error: 'reviewerNote must be a string' }, 400);
+    const reviewerNote = typeof body.reviewerNote === 'string' && body.reviewerNote.trim() !== '' ? body.reviewerNote : undefined;
+    // A retry from Review (with a note) re-opens a done task, so done tasks are allowed then.
+    const task = details.tasks.find((t) => (!t.done || reviewerNote !== undefined) && (taskIds as string[]).includes(t.id));
+    if (!task) return c.json({ error: 'None of the selected tasks is open' }, 400);
+    const config = await configOr400(c);
+    if (config instanceof Response) return config;
+    const prompt = implementPromptFor({ config, change, task, specPaths: await contextPaths(root, change), ...(extra.extra ? { extraInstructions: extra.extra } : {}), ...(reviewerNote ? { reviewerNote } : {}) });
+    return c.json({ prompt, taskId: task.id });
+  });
+
+  app.post('/api/changes/:name/archive/preview', async (c) => {
+    const name = c.req.param('name');
+    if (!isValidChangeName(name)) return c.json({ error: 'Invalid change name' }, 400);
+    if (!(await listChanges(root)).includes(name)) return c.json({ error: `Change not found: ${name}` }, 404);
+    const d = nowDate();
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    try {
+      const merge = await computeChangeMerge(root, name, date);
+      return c.json({ log: merge.log });
+    } catch (err) {
+      if (err instanceof ArchiveError) return c.json({ log: [], error: err.message });
+      throw err;
+    }
+  });
+
   app.post('/api/plan', async (c) => {
     const body = await jsonBody(c);
     const idea = body?.idea;
@@ -301,6 +449,8 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     if (!body) return c.json({ error: 'Body must be JSON' }, 400);
     const { change, taskIds, mode, model, agents } = body;
     if (mode !== 'single' && mode !== 'loop') return c.json({ error: 'mode must be "single" or "loop"' }, 400);
+    const extra = extraOf(body.extraInstructions);
+    if (typeof extra === 'string') return c.json({ error: extra }, 400);
     if (model !== undefined && !isValidModelId(model)) return c.json({ error: 'Invalid model id' }, 400);
     if (agents !== undefined && (typeof agents !== 'number' || !Number.isInteger(agents) || agents < 1 || agents > 4)) {
       return c.json({ error: 'agents must be an integer from 1 to 4' }, 400);
@@ -325,7 +475,17 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
       if (err instanceof PreconditionError) return c.json({ error: err.message }, 400);
       throw err;
     }
-    const run = createRunner({ root, config, change, taskIds: taskIds as string[], mode, ...(model ? { model } : {}), ...(typeof agents === 'number' ? { agents } : {}), ...(options.deps ? { deps: options.deps } : {}) });
+    const run = createRunner({
+      root,
+      config,
+      change,
+      taskIds: taskIds as string[],
+      mode,
+      ...(model ? { model } : {}),
+      ...(typeof agents === 'number' ? { agents } : {}),
+      ...(extra.extra ? { extraInstructions: extra.extra } : {}),
+      ...(options.deps ? { deps: options.deps } : {}),
+    });
     launch(run);
     return c.json({ runId: run.id }, 202);
   });

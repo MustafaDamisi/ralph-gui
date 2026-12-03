@@ -37,6 +37,8 @@ export interface ImplementPromptInput {
   reviewerFindings?: string;
   /** The project language; adds one "Project language: …" line. */
   language?: ProjectLanguage;
+  /** Run-only instructions from the Implement screen; never written to tasks.md. */
+  extraInstructions?: string;
 }
 
 /** Keeps the last `limit` characters, which is where test failures usually are. */
@@ -46,7 +48,7 @@ export function tail(text: string, limit = FAILURE_OUTPUT_LIMIT): string {
 }
 
 export function buildImplementPrompt(input: ImplementPromptInput): string {
-  const { change, task, specPaths, validators, previousFailure, reviewerNote, reviewerFindings, language } = input;
+  const { change, task, specPaths, validators, previousFailure, reviewerNote, reviewerFindings, language, extraInstructions } = input;
   const parts: string[] = [];
   parts.push(
     `You are implementing one task of the OpenSpec change "${change}" in this repository.`,
@@ -77,6 +79,9 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
   } else {
     parts.push('These commands must all exit 0 for the task to pass. Do not run them yourself:');
     for (const v of validators) parts.push(`- ${v.id}: \`${v.command}\``);
+  }
+  if (extraInstructions && extraInstructions.trim() !== '') {
+    parts.push('', '## Extra instructions for this run', extraInstructions.trim());
   }
   if (reviewerNote && reviewerNote.trim() !== '') {
     parts.push(

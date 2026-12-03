@@ -22,8 +22,28 @@
   --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
 }
 
+/* Theme: data-theme="dark" forces dark; "light" forces light; no attribute (System) follows the OS. */
+:root[data-theme='dark'] {
+    --bg: #151514;
+    --surface: #1e1e1c;
+    --surface-2: #262624;
+    --border: #353531;
+    --text: #ecebe7;
+    --muted: #9b978e;
+    --accent: #7d95f2;
+    --accent-contrast: #10131f;
+    --accent-soft: #232a45;
+    --ok: #6cc28c;
+    --ok-soft: #1d3326;
+    --bad: #ef8a7e;
+    --bad-soft: #3d2320;
+    --warn: #e2b54f;
+    --warn-soft: #3a3020;
+    --log-bg: #0f0f0e;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --bg: #151514;
     --surface: #1e1e1c;
     --surface-2: #262624;
@@ -1080,4 +1100,47 @@ input[type='number'],
 }
 button.sort {
   font-weight: inherit;
+}
+
+/* Header preferences, modals */
+.prefs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.4);
+  display: grid;
+  place-items: center;
+  z-index: 50;
+}
+.modal {
+  max-width: min(900px, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+}
+.prompt-text {
+  white-space: pre-wrap;
+  max-height: 60vh;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.shortcuts div {
+  display: flex;
+  gap: 12px;
+}
+.task-editor {
+  padding: 6px 0 8px 28px;
+}
+.task-body {
+  white-space: pre-wrap;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+button.expand {
+  margin-left: 4px;
 }

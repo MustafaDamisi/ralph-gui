@@ -16,6 +16,7 @@ export function ArchiveDialog({ api, change, onClose, onArchived }: Props) {
   const [openTasks, setOpenTasks] = useState<Array<{ id: string; title: string }>>();
   const [allowed, setAllowed] = useState<Set<string>>(new Set());
   const [loadError, setLoadError] = useState<string>();
+  const [preview, setPreview] = useState<{ log: string[]; error?: string }>();
   const run = useRun(api, (finished) => {
     if (finished.status === 'completed') onArchived();
   });
@@ -30,6 +31,20 @@ export function ArchiveDialog({ api, change, onClose, onArchived }: Props) {
       .catch((err: Error) => {
         if (!cancelled) setLoadError(err.message);
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, change]);
+
+  // What the archive would merge into openspec/specs (computed without writing anything).
+  useEffect(() => {
+    let cancelled = false;
+    api.previewArchive(change).then(
+      (p) => {
+        if (!cancelled) setPreview(p);
+      },
+      () => undefined,
+    );
     return () => {
       cancelled = true;
     };
@@ -73,6 +88,24 @@ export function ArchiveDialog({ api, change, onClose, onArchived }: Props) {
         </fieldset>
       )}
       {openTasks && openTasks.length === 0 && <p>All tasks are done.</p>}
+      {preview && (
+        <div className="merge-preview">
+          <h4>Spec changes</h4>
+          {preview.error ? (
+            <p className="error">{preview.error}</p>
+          ) : preview.log.length === 0 ? (
+            <p className="muted">No spec deltas in this change.</p>
+          ) : (
+            <ul aria-label="Spec changes">
+              {preview.log.map((line) => (
+                <li key={line}>
+                  <code>{line}</code>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       <div className="actions">
         <button
           type="button"

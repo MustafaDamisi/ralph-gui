@@ -3,6 +3,8 @@ import { createApi, type Api, type WorkspaceInfo } from './api.js';
 import { OpenInMenu } from './components/OpenInMenu.js';
 import { RepoSwitcher } from './components/RepoSwitcher.js';
 import { HistoryScreen } from './screens/HistoryScreen.js';
+import { ShortcutsModal } from './components/ShortcutsModal.js';
+import { useShortcuts, useTheme, type Theme } from './preferences.js';
 import { ImplementScreen } from './screens/ImplementScreen.js';
 import { OverviewScreen } from './screens/OverviewScreen.js';
 import { PlanScreen } from './screens/PlanScreen.js';
@@ -38,6 +40,9 @@ export function App({ api: injected }: { api?: Api }) {
   const [attach, setAttach] = useState<WorkspaceInfo['activeRun']>(null);
   // Bumped on every attach request so re-attaching to the same run id (a resume) still fires.
   const [attachKey, setAttachKey] = useState(0);
+  const [theme, setTheme] = useTheme();
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  useShortcuts(tab);
 
   const refresh = useCallback(
     async (select?: string) => {
@@ -101,6 +106,19 @@ export function App({ api: injected }: { api?: Api }) {
           </span>
           Ralph GUI
         </div>
+        <div className="prefs">
+          <label className="theme-select">
+            <span>Theme</span>
+            <select aria-label="Theme" value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>{' '}
+          <button type="button" className="link" onClick={() => setShowShortcuts(true)}>
+            Shortcuts
+          </button>
+        </div>
         {workspace && (
           <div className="workspace">
             <RepoSwitcher api={api} root={workspace.root} onOpened={opened} />
@@ -132,6 +150,7 @@ export function App({ api: injected }: { api?: Api }) {
         )}
       </header>
 
+      {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
       {error && <p className="error page-error">{error}</p>}
       {!workspace && !error && <p className="muted page-error">Loading workspace…</p>}
 

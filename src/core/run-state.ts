@@ -37,6 +37,8 @@ export interface RunState {
   model?: string;
   agents: number;
   reviewerNote?: string;
+  /** Run-only instructions from the Implement screen. */
+  extraInstructions?: string;
   configSnapshot: ConfigSnapshot;
   totalCostUsd: number;
   /** Final statuses only; tasks that are missing here (or were paused) still have to run. */

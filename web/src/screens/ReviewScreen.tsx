@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api, ReviewInfo, RunMode } from '../api.js';
 import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
+import { PromptModal } from '../components/PromptModal.js';
 
 interface Props {
   api: Api;
@@ -31,6 +32,7 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted, root = 
   const [retryFor, setRetryFor] = useState<string>();
   const [note, setNote] = useState('');
   const [retryMode, setRetryMode] = useState<RunMode>('single');
+  const [viewingPrompt, setViewingPrompt] = useState<{ change: string; taskId: string }>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [modelChoice, setModelChoice] = useModelChoice(root);
 
@@ -226,6 +228,9 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted, root = 
                     <button type="submit" className="primary" disabled={busy || note.trim() === ''}>
                       Start retry
                     </button>
+                    <button type="button" disabled={note.trim() === ''} onClick={() => setViewingPrompt({ change: t.change, taskId: t.taskId })}>
+                      View prompt
+                    </button>
                     <button type="button" onClick={() => setRetryFor(undefined)}>
                       Cancel
                     </button>
@@ -247,6 +252,13 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted, root = 
             ))}
         </div>
       </div>
+      {viewingPrompt && (
+        <PromptModal
+          title={`Retry prompt for ${viewingPrompt.taskId}`}
+          load={async () => (await api.previewRunPrompt(viewingPrompt.change, [viewingPrompt.taskId], { reviewerNote: note })).prompt}
+          onClose={() => setViewingPrompt(undefined)}
+        />
+      )}
     </div>
   );
 }

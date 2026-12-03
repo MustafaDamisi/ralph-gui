@@ -126,6 +126,37 @@ Tasks run in file order, one Claude process at a time. After every attempt, any 
 
 The run also stops when the summed cost (`total_cost_usd` from each Claude result) reaches `runBudgetUsd` (status `budget_exceeded`), or when you press **Stop** (it asks first), which kills the Claude process tree (`taskkill /T /F` on Windows). A stopped run cannot be resumed; use **Pause** for that.
 
+## Working with tasks and prompts
+
+**Edit tasks on Implement.** Click ▸ next to a task to see its details, then:
+- **Edit** its title and body (including the `**Files:**` and `**After:**` hints);
+- move it **Up** or **Down** within its section;
+- **Delete** it, after a confirmation (and a second one that names the tasks whose `After:` hint points at it).
+
+**Add task** appends an open task to the chosen section with the next id (`2.3` → `2.4`; an empty section `3` gets `3.1`). Only the edited lines of `tasks.md` change; line endings and everything else stay as they are. Editing is disabled while a run is active. Done tasks and tasks in a pending review can't be deleted. Warnings (an `After:` hint that names a missing task, or a task placed before the one it depends on) are shown but never block.
+
+**View prompt** (on Plan, Implement and the Review retry form) shows the exact prompt Claude would receive for the first attempt, built by the same code the runner uses, with a **Copy** button. Esc closes it.
+
+**Extra instruction (this run only)** on Implement is added to every prompt of the next run under "Extra instructions for this run". It's never written to `tasks.md` unless you click **Save to task**, which adds it as a `**Note:**` line to the expanded task (or the first selected one). It's kept when a paused run resumes.
+
+**Run finished signals.** While a run is active the browser tab title is "▶ Running… — Ralph GUI"; when it ends it shows "✓ Done" or "✗ <status>" until you look at the tab again. Turn on **Notify when a run finishes** in Settings (stored in this browser, off by default) to get a browser notification when a run ends while the tab is in the background.
+
+**Theme and shortcuts.** The header has a Light / Dark / System theme switch (remembered in this browser). **Ctrl+Enter** (⌘+Enter on macOS) clicks Run on Implement or Create plan on Plan, and **Esc** closes the open dialog. Shortcuts are ignored while you type in a field. **Shortcuts** in the header lists them.
+
+**Previews.** After a plan run, Plan summarizes the new change (the start of the proposal, the task count, the spec files) with an **Open in editor** button. The Archive dialog lists the spec changes the archive would make (ADDED / MODIFIED / REMOVED per requirement), or why the merge would fail, before you click Archive.
+
+| Endpoint | What it does |
+| --- | --- |
+| `PATCH /api/changes/:name/tasks/:taskId` | `{ title?, body? }`: edit a task. |
+| `POST /api/changes/:name/tasks` | `{ title, body?, section? }` → 201 with the new task (next id in the section). |
+| `DELETE /api/changes/:name/tasks/:taskId` | Delete an open task (400 for done tasks or tasks in a pending review). |
+| `POST /api/changes/:name/tasks/:taskId/move` | `{ direction: "up" \| "down" }`. |
+| `POST /api/plan/preview` | `{ idea }` → `{ prompt }`. |
+| `POST /api/runs/preview` | `{ change, taskIds, extraInstructions?, reviewerNote? }` → `{ prompt, taskId }` (the first selected open task). |
+| `POST /api/changes/:name/archive/preview` | The archive's spec merge as `{ log }` (or `{ error }`), writing nothing. |
+
+All task endpoints answer 409 while a run is active and return `{ tasks, warnings }`. `POST /api/runs` also accepts `extraInstructions` (at most 4,000 characters).
+
 ## Pause and resume
 
 Implement runs can be paused and resumed later, even after closing Ralph GUI.

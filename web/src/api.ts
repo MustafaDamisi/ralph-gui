@@ -148,6 +148,13 @@ export interface ReviewInfo {
   tasks: ReviewTaskInfo[];
 }
 
+/** The answer of every task-editing call: the new task list and any After: warnings. */
+export interface TaskEditResult {
+  task?: TaskInfo;
+  tasks: TaskInfo[];
+  warnings: string[];
+}
+
 export interface ChangeInfo {
   name: string;
   proposal: string | null;
@@ -210,9 +217,19 @@ export interface Api {
   getWorkspace(): Promise<WorkspaceInfo>;
   initWorkspace(): Promise<WorkspaceInfo>;
   getChange(name: string): Promise<ChangeInfo>;
+  updateTask(change: string, taskId: string, edit: { title?: string; body?: string }): Promise<TaskEditResult>;
+  addTask(change: string, task: { title: string; body?: string; section?: string }): Promise<TaskEditResult>;
+  deleteTask(change: string, taskId: string): Promise<TaskEditResult>;
+  moveTask(change: string, taskId: string, direction: 'up' | 'down'): Promise<TaskEditResult>;
   saveFile(change: string, path: string, content: string): Promise<void>;
   startPlan(idea: string, model?: string): Promise<{ runId: string }>;
-  startRun(change: string, taskIds: string[], mode: RunMode, model?: string, agents?: number): Promise<{ runId: string }>;
+  startRun(change: string, taskIds: string[], mode: RunMode, model?: string, agents?: number, extraInstructions?: string): Promise<{ runId: string }>;
+  /** The exact plan prompt Claude would get for this idea. */
+  previewPlanPrompt(idea: string): Promise<{ prompt: string }>;
+  /** The exact first-attempt implement prompt for the first selected open task (or a retried task with a note). */
+  previewRunPrompt(change: string, taskIds: string[], options?: { extraInstructions?: string; reviewerNote?: string }): Promise<{ prompt: string; taskId: string }>;
+  /** The archive's spec merge, computed without writing anything. */
+  previewArchive(change: string): Promise<{ log: string[]; error?: string }>;
   startValidate(): Promise<{ runId: string }>;
   stopRun(runId: string): Promise<void>;
   getGitStatus(): Promise<GitStatusInfo>;
@@ -329,11 +346,19 @@ export function createApi(deps: ApiDeps = {}): Api {
     getWorkspace: () => request<WorkspaceInfo>('/api/workspace'),
     initWorkspace: () => send<WorkspaceInfo>('POST', '/api/workspace/init'),
     getChange: (name) => request<ChangeInfo>(`/api/changes/${encodeURIComponent(name)}`),
+    updateTask: (change, taskId, edit) => send('PATCH', `/api/changes/${encodeURIComponent(change)}/tasks/${encodeURIComponent(taskId)}`, edit),
+    addTask: (change, task) => send('POST', `/api/changes/${encodeURIComponent(change)}/tasks`, task),
+    deleteTask: (change, taskId) => send('DELETE', `/api/changes/${encodeURIComponent(change)}/tasks/${encodeURIComponent(taskId)}`),
+    moveTask: (change, taskId, direction) => send('POST', `/api/changes/${encodeURIComponent(change)}/tasks/${encodeURIComponent(taskId)}/move`, { direction }),
     saveFile: async (change, path, content) => {
       await send('PUT', `/api/changes/${encodeURIComponent(change)}/files`, { path, content });
     },
     startPlan: (idea, model) => send('POST', '/api/plan', { idea, model }),
-    startRun: (change, taskIds, mode, model, agents) => send('POST', '/api/runs', { change, taskIds, mode, model, agents: agents && agents > 1 ? agents : undefined }),
+    startRun: (change, taskIds, mode, model, agents, extraInstructions) =>
+      send('POST', '/api/runs', { change, taskIds, mode, model, agents: agents && agents > 1 ? agents : undefined, extraInstructions: extraInstructions?.trim() ? extraInstructions : undefined }),
+    previewPlanPrompt: (idea) => send('POST', '/api/plan/preview', { idea }),
+    previewRunPrompt: (change, taskIds, options = {}) => send('POST', '/api/runs/preview', { change, taskIds, ...options }),
+    previewArchive: (change) => send('POST', `/api/changes/${encodeURIComponent(change)}/archive/preview`, {}),
     startValidate: () => send('POST', '/api/validate'),
     getReview: (id) => request<ReviewInfo>(`/api/reviews/${encodeURIComponent(id)}`),
     getTaskDiff: async (id, taskId) =>

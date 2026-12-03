@@ -32,3 +32,15 @@ No markdown editor or syntax highlighting, no drag-and-drop, no prompt templates
 ## Risks
 - **Byte-preservation bugs corrupting `tasks.md`.** Mitigation: helpers built on the existing offset-preserving split; CRLF round-trip tests; edits refused while a run is active.
 - **Shortcuts firing while typing.** Mitigation: the handler ignores events whose target is an input, textarea, select or contenteditable.
+
+## Implementation notes
+- Task helpers work on byte ranges (a block is the task line plus its indented body), so CRLF files and every other byte survive. Moves swap neighbouring tasks within one section only.
+- `insertTask` accepts the section as its heading text ("2. Build") or its leading number ("2"); the UI sends the heading text.
+- Every task endpoint returns `{ tasks, warnings }` (plus `task` for edit/add), so the screen updates from the answer without reloading the change.
+- One builder, `implementPromptFor` (runner.ts), makes the implement prompt for the runner and the preview; `planPromptFor` (runs.ts) does the same for plans. Tests compare the preview with what the fake Claude received, byte for byte.
+- The retry preview sends `reviewerNote`; with a note, a done task can be previewed (a retry re-opens it).
+- `extraInstructions` is saved in the run state, so a resumed run keeps it. "Save to task" appends it to the task body as a `**Note:**` line.
+- `computeChangeMerge` (runs.ts) is shared by ArchiveRun and the archive preview.
+- Signals live in `web/src/signals.ts` and are driven from `useRun`, so every kind of run updates the tab title. A paused run shows "⏸ Paused — Ralph GUI".
+- Theme: `data-theme` on `<html>` (`light` / `dark`; System removes it); the OS dark rule now applies only when the theme isn't forced to light.
+- Shortcuts: Ctrl/Cmd+Enter clicks the visible tab's `[data-shortcut="run"]` button; dialogs close themselves on Esc.

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import type { Api, RunEvent } from './api.js';
+import { signalRunFinished, signalRunPaused, signalRunStarted } from './signals.js';
 
 export const MAX_LOG_LINES = 5000;
 
@@ -182,15 +183,23 @@ export function useRun(
       setRunId(id);
       setRunning(true);
       setPausing(false);
+      const info: { kind?: string; change?: string } = {};
       closeRef.current = api.subscribe(id, (event) => {
         dispatch(event);
-        if (event.type === 'run_finished') {
+        if (event.type === 'run_started' || event.type === 'run_resumed') {
+          if (event.type === 'run_started') info.kind = event.kind;
+          else info.kind = 'implement';
+          if (event.change) info.change = event.change;
+          signalRunStarted();
+        } else if (event.type === 'run_finished') {
           setRunning(false);
           setPausing(false);
+          signalRunFinished(event, info);
           finishedRef.current?.(event);
         } else if (event.type === 'run_paused') {
           setRunning(false);
           setPausing(false);
+          signalRunPaused();
           pausedRef.current?.();
         }
       });

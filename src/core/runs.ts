@@ -5,7 +5,7 @@ import type { RalphConfig } from './config.js';
 import { buildClaudeArgs } from './claude.js';
 import type { RunStatus } from './events.js';
 import { buildCommitMessagePrompt, buildPlanPrompt, parseCommitMessage } from './prompts.js';
-import { annotateOpenTasks, ArchiveError, computeSpecMerge } from './archive.js';
+import { annotateOpenTasks, ArchiveError, computeSpecMerge, type MergeResult } from './archive.js';
 import { changeDir, listSpecFiles, readChange } from './change.js';
 import { BaseRun, type RunExtra, type RunnerDeps } from './runner.js';
 import { runValidators } from './validators.js';
@@ -26,6 +26,32 @@ async function readOptional(file: string): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/** The plan prompt for an idea (with openspec/project.md when present): used by PlanRun and its preview. */
+export async function planPromptFor(root: string, idea: string): Promise<string> {
+  const projectMd = await readOptional(path.join(root, 'openspec', 'project.md'));
+  return buildPlanPrompt({ idea, ...(projectMd !== undefined ? { projectMd } : {}) });
+}
+
+/**
+ * Computes the archive's spec merge for a change without writing anything (also the Archive
+ * dialog's preview). Throws ArchiveError when a MODIFIED/REMOVED name is missing or an ADDED one exists.
+ */
+export async function computeChangeMerge(root: string, change: string, date: string): Promise<MergeResult & { originals: Map<string, string | undefined> }> {
+  const source = changeDir(root, change);
+  const specsDir = path.join(root, 'openspec', 'specs');
+  const deltas = new Map<string, string>();
+  for (const rel of await listSpecFiles(root, change)) {
+    const domain = rel.split('/')[1];
+    if (!domain || !rel.endsWith('/spec.md') || rel.split('/').length !== 3) continue;
+    deltas.set(domain, await readFile(path.join(source, ...rel.split('/')), 'utf8'));
+  }
+  const current = new Map<string, string | undefined>();
+  for (const domain of deltas.keys()) {
+    current.set(domain, await readFile(path.join(specsDir, domain, 'spec.md'), 'utf8').catch(() => undefined));
+  }
+  return { ...computeSpecMerge(current, deltas, { change, date }), originals: current };
 }
 
 export interface PlanRunOptions {
@@ -49,8 +75,7 @@ export class PlanRun extends BaseRun {
     const model = this.options.model ?? this.config.model;
     this.emit({ type: 'run_started', kind: 'plan', budgetUsd: this.config.runBudgetUsd, ...(model ? { model } : {}) });
     const beforeChanges = new Set(await listChanges(this.root));
-    const projectMd = await readOptional(path.join(this.root, 'openspec', 'project.md'));
-    const prompt = buildPlanPrompt({ idea: this.options.idea, ...(projectMd !== undefined ? { projectMd } : {}) });
+    const prompt = await planPromptFor(this.root, this.options.idea);
     this.emit({ type: 'attempt_started', attempt: 1 });
     const outcome = await this.runClaudeAttempt(buildPlanArgs(prompt, this.config, this.options.model), undefined, 1);
     const newChanges = (await listChanges(this.root)).filter((c) => !beforeChanges.has(c));
@@ -208,20 +233,10 @@ export class ArchiveRun extends BaseRun {
 
     // Compute the whole merge in memory first: any error leaves every file untouched.
     const specsDir = path.join(this.root, 'openspec', 'specs');
-    const deltas = new Map<string, string>();
-    for (const rel of await listSpecFiles(this.root, change)) {
-      const domain = rel.split('/')[1];
-      if (!domain || !rel.endsWith('/spec.md') || rel.split('/').length !== 3) continue;
-      deltas.set(domain, await readFile(path.join(source, ...rel.split('/')), 'utf8'));
-    }
-    const current = new Map<string, string | undefined>();
-    for (const domain of deltas.keys()) {
-      current.set(domain, await readFile(path.join(specsDir, domain, 'spec.md'), 'utf8').catch(() => undefined));
-    }
     const date = localDate(this.deps.now());
     let merge;
     try {
-      merge = computeSpecMerge(current, deltas, { change, date });
+      merge = await computeChangeMerge(this.root, change, date);
     } catch (err) {
       if (err instanceof ArchiveError) return fail(err.message);
       throw err;
@@ -244,7 +259,7 @@ export class ArchiveRun extends BaseRun {
       // Put back what was already written so a failed archive changes nothing.
       for (const domain of written) {
         const file = path.join(specsDir, domain, 'spec.md');
-        const original = current.get(domain);
+        const original = merge.originals.get(domain);
         if (original === undefined) await rm(path.dirname(file), { recursive: true, force: true }).catch(() => undefined);
         else await writeFile(file, original, 'utf8').catch(() => undefined);
       }

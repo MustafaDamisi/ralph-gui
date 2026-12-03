@@ -4,6 +4,8 @@ import { ChangeFiles } from '../components/ChangeFiles.js';
 import { LogPanel } from '../components/LogPanel.js';
 import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
 import { useRun } from '../runState.js';
+import { PromptModal } from '../components/PromptModal.js';
+import { PlanSummary } from '../components/PlanSummary.js';
 
 interface Props {
   api: Api;
@@ -30,6 +32,7 @@ export function PlanScreen({ api, change, onChangeCreated, attachRunId, root = '
   }, [attachRunId, attach]);
 
   const finished = run.state.finished;
+  const [viewing, setViewing] = useState(false);
 
   return (
     <div className="screen plan">
@@ -45,8 +48,11 @@ export function PlanScreen({ api, change, onChangeCreated, attachRunId, root = '
           />
         </label>
         <div className="actions">
-          <button type="button" className="primary" disabled={run.running || idea.trim() === ''} onClick={() => void run.start(() => api.startPlan(idea, modelOf(modelChoice)))}>
+          <button type="button" className="primary" data-shortcut="run" disabled={run.running || idea.trim() === ''} onClick={() => void run.start(() => api.startPlan(idea, modelOf(modelChoice)))}>
             Create plan
+          </button>
+          <button type="button" disabled={idea.trim() === ''} onClick={() => setViewing(true)}>
+            View prompt
           </button>
           {run.running && (
             <button type="button" className="danger" onClick={() => void run.stop()}>
@@ -57,8 +63,12 @@ export function PlanScreen({ api, change, onChangeCreated, attachRunId, root = '
           <span className="muted">Claude gets file tools only (no shell) and writes to openspec/changes/.</span>
         </div>
         {run.error && <p className="error">{run.error}</p>}
+        {viewing && <PromptModal title="Plan prompt" load={async () => (await api.previewPlanPrompt(idea)).prompt} onClose={() => setViewing(false)} />}
         {finished && finished.status === 'completed' && finished.newChanges && finished.newChanges.length > 0 && (
-          <p className="ok">Created {finished.newChanges.join(', ')}. Review and edit the files below, then go to Implement.</p>
+          <>
+            <p className="ok">Created {finished.newChanges.join(', ')}. Review and edit the files below, then go to Implement.</p>
+            <PlanSummary api={api} changes={finished.newChanges} />
+          </>
         )}
         {finished && finished.status !== 'completed' && <p className="error">Plan run {finished.status.replace('_', ' ')}.</p>}
       </div>

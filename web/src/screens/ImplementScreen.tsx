@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Api, ChangeInfo, ResumableRun, RunMode, WorkspaceInfo } from '../api.js';
+import type { Api, ChangeInfo, ResumableRun, RunMode, TaskEditResult, WorkspaceInfo } from '../api.js';
+import { TaskEditor } from '../components/TaskEditor.js';
+import { PromptModal } from '../components/PromptModal.js';
 import { ArchiveDialog } from '../components/ArchiveDialog.js';
 import { ResumeBanner } from '../components/ResumeBanner.js';
 import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
@@ -34,6 +36,13 @@ export function ImplementScreen({ api, change, config, attachRunId, attachKey = 
   const [show, setShow] = useState('all');
   const [confirmStop, setConfirmStop] = useState(false);
   const [resumable, setResumable] = useState<ResumableRun[]>([]);
+  const [expanded, setExpanded] = useState<string>();
+  const [notices, setNotices] = useState<string[]>([]);
+  const [newTitle, setNewTitle] = useState('');
+  const [newSection, setNewSection] = useState('');
+  const [addError, setAddError] = useState<string>();
+  const [extra, setExtra] = useState('');
+  const [viewingPrompt, setViewingPrompt] = useState(false);
 
   const loadResumable = useCallback(async () => {
     try {
@@ -106,6 +115,42 @@ export function ImplementScreen({ api, change, config, attachRunId, attachKey = 
       : run.state.logs;
 
   let lastSection: string | undefined;
+  const sections = [...new Set(details.tasks.map((t) => t.section).filter((s): s is string => s !== undefined))];
+
+  /** Shows the new task list (and its warnings) after an edit; newly added open tasks are selected. */
+  function applyEdit(result: TaskEditResult): void {
+    setDetails((prev) => (prev ? { ...prev, tasks: result.tasks } : prev));
+    setNotices(result.warnings);
+    if (result.task && !result.task.done) {
+      const id = result.task.id;
+      setSelected((prev) => (prev.has(id) ? prev : new Set([...prev, id])));
+    }
+  }
+
+  /** The task "Save to task" writes the extra instruction into: the expanded one, else the first selected open one. */
+  const noteTarget = details.tasks.find((t) => t.id === expanded) ?? details.tasks.find((t) => !t.done && selected.has(t.id));
+
+  async function saveExtraToTask(): Promise<void> {
+    if (!change || !noteTarget) return;
+    const line = `  - **Note:** ${extra.trim().replace(/\s*\n\s*/g, ' ')}`;
+    try {
+      applyEdit(await api.updateTask(change, noteTarget.id, { body: noteTarget.body.trim() === '' ? line : `${noteTarget.body}\n${line}` }));
+      setExtra('');
+    } catch (err) {
+      setNotices([(err as Error).message]);
+    }
+  }
+
+  async function addTask(): Promise<void> {
+    if (!change) return;
+    setAddError(undefined);
+    try {
+      applyEdit(await api.addTask(change, { title: newTitle.trim(), ...(newSection ? { section: newSection } : {}) }));
+      setNewTitle('');
+    } catch (err) {
+      setAddError((err as Error).message);
+    }
+  }
 
   return (
     <div className="screen implement">
@@ -142,8 +187,9 @@ export function ImplementScreen({ api, change, config, attachRunId, attachKey = 
           <button
             type="button"
             className="primary"
+            data-shortcut="run"
             disabled={run.running || selectedIds.length === 0}
-            onClick={() => void run.start(() => api.startRun(change, selectedIds, mode, modelOf(modelChoice), isolation === 'branch' ? agents : 1))}
+            onClick={() => void run.start(() => api.startRun(change, selectedIds, mode, modelOf(modelChoice), isolation === 'branch' ? agents : 1, extra))}
           >
             Run
           </button>
@@ -183,6 +229,9 @@ export function ImplementScreen({ api, change, config, attachRunId, attachKey = 
               </button>
             </span>
           )}
+          <button type="button" disabled={selectedIds.length === 0} onClick={() => setViewingPrompt(true)}>
+            View prompt
+          </button>
           <button type="button" disabled={run.running} onClick={() => setArchiving(true)}>
             Archive change
           </button>
@@ -212,6 +261,23 @@ export function ImplementScreen({ api, change, config, attachRunId, attachKey = 
           )}
         </dl>
       </div>
+      <div className="card extra-instruction">
+        <label className="field wide">
+          <span>Extra instruction (this run only)</span>
+          <textarea aria-label="Extra instruction (this run only)" rows={2} value={extra} disabled={run.running} placeholder="e.g. prefer small functions; do not touch the public API" onChange={(e) => setExtra(e.target.value)} />
+        </label>
+        <span className="muted">Added to every prompt of the next run; never written to tasks.md unless you save it.</span>{' '}
+        <button type="button" disabled={run.running || extra.trim() === '' || noteTarget === undefined} onClick={() => void saveExtraToTask()}>
+          {noteTarget ? `Save to task ${noteTarget.id}` : 'Save to task'}
+        </button>
+      </div>
+      {viewingPrompt && (
+        <PromptModal
+          title="Implement prompt (attempt 1)"
+          load={async () => (await api.previewRunPrompt(change, selectedIds, extra.trim() ? { extraInstructions: extra } : {})).prompt}
+          onClose={() => setViewingPrompt(false)}
+        />
+      )}
       {run.error && <p className="error">{run.error}</p>}
       {!run.running && (
         <ResumeBanner
@@ -261,9 +327,62 @@ export function ImplementScreen({ api, change, config, attachRunId, attachKey = 
                     {run.state.conflicts[t.id] ? ` (${run.state.conflicts[t.id]} conflict${run.state.conflicts[t.id] === 1 ? '' : 's'})` : ''}
                   </span>
                 </label>
+                <button
+                  type="button"
+                  className="link expand"
+                  aria-label={`Details ${t.id}`}
+                  aria-expanded={expanded === t.id}
+                  onClick={() => setExpanded(expanded === t.id ? undefined : t.id)}
+                >
+                  {expanded === t.id ? '▾' : '▸'}
+                </button>
+                {expanded === t.id && (
+                  <TaskEditor
+                    key={`${t.id}:${t.title}:${t.body}`}
+                    api={api}
+                    change={change}
+                    task={t}
+                    dependents={details.tasks.filter((d) => d.after?.includes(t.id)).map((d) => d.id)}
+                    disabled={run.running}
+                    onChanged={applyEdit}
+                  />
+                )}
               </li>
             );
           })}
+          <li className="add-task">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void addTask();
+              }}
+            >
+              <input aria-label="New task title" placeholder="New task title" value={newTitle} disabled={run.running} onChange={(e) => setNewTitle(e.target.value)} />{' '}
+              {sections.length > 0 && (
+                <select aria-label="Section" value={newSection} disabled={run.running} onChange={(e) => setNewSection(e.target.value)}>
+                  <option value="">Last section</option>
+                  {sections.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              )}{' '}
+              <button type="submit" disabled={run.running || newTitle.trim() === ''}>
+                Add task
+              </button>
+            </form>
+            {addError && <p className="error">{addError}</p>}
+          </li>
+          {notices.length > 0 && (
+            <li className="notices" role="status">
+              {notices.map((n) => (
+                <p key={n} className="warn-text">
+                  {n}
+                </p>
+              ))}
+            </li>
+          )}
         </ul>
         <div className="output">
           {tasksInLog.length > 1 && (

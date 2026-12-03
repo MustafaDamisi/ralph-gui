@@ -57,6 +57,8 @@ export interface RunnerOptions {
   model?: string;
   /** 1 (default) runs tasks one by one; 2-4 run that many tasks at once in git worktrees. */
   agents?: number;
+  /** Run-only instructions added to every implement prompt of this run (never written to tasks.md). */
+  extraInstructions?: string;
   deps?: Partial<RunnerDeps>;
 }
 
@@ -263,6 +265,34 @@ function round(n: number): number {
   return Math.round(n * 1e6) / 1e6;
 }
 
+/**
+ * The implement prompt for one attempt. The runner and the "View prompt" preview both build it
+ * here, so the preview is byte-for-byte what Claude receives on attempt 1.
+ */
+export function implementPromptFor(input: {
+  config: Pick<RalphConfig, 'validators' | 'projectLanguage'>;
+  change: string;
+  task: Pick<Task, 'id' | 'title' | 'body'>;
+  specPaths: string[];
+  extraInstructions?: string;
+  previousFailure?: ValidatorFailure[];
+  reviewerNote?: string;
+  reviewerFindings?: string;
+}): string {
+  const { config, change, task, specPaths, extraInstructions, previousFailure, reviewerNote, reviewerFindings } = input;
+  return buildImplementPrompt({
+    change,
+    task: { id: task.id, title: task.title, body: task.body },
+    specPaths,
+    validators: config.validators,
+    language: config.projectLanguage,
+    ...(extraInstructions ? { extraInstructions } : {}),
+    ...(previousFailure ? { previousFailure } : {}),
+    ...(reviewerNote ? { reviewerNote } : {}),
+    ...(reviewerFindings ? { reviewerFindings } : {}),
+  });
+}
+
 /** The value of `--model` in Claude args, if any. */
 export function modelOfArgs(args: readonly string[]): string | undefined {
   const i = args.indexOf('--model');
@@ -343,6 +373,7 @@ export class ImplementRun extends BaseRun {
       ...((o.model ?? this.config.model) ? { model: o.model ?? this.config.model } : {}),
       agents: o.agents ?? 1,
       ...(o.reviewerNote ? { reviewerNote: o.reviewerNote } : {}),
+      ...(o.extraInstructions ? { extraInstructions: o.extraInstructions } : {}),
       configSnapshot: snapshotConfig(this.config),
       totalCostUsd: round(this.totalCostUsd),
       taskStatus,
@@ -550,15 +581,15 @@ export class ImplementRun extends BaseRun {
         const before = await this.readTasks(env.cwd);
         const prompt = resolution
           ? buildConflictPrompt({ change, task: { id: task.id, title: task.title, body: task.body }, files: resolution.files, specPaths, validators: config.validators })
-          : buildImplementPrompt({
+          : implementPromptFor({
+              config,
               change,
-              task: { id: task.id, title: task.title, body: task.body },
+              task,
               specPaths,
-              validators: config.validators,
+              ...(this.options.extraInstructions ? { extraInstructions: this.options.extraInstructions } : {}),
               ...(previousFailure ? { previousFailure } : {}),
               ...(reviewerNote ? { reviewerNote } : {}),
               ...(reviewerFindings ? { reviewerFindings } : {}),
-              language: config.projectLanguage,
             });
         const cleanReapply = resolution !== undefined && resolution.files.length === 0;
         const args = buildClaudeArgs(prompt, { allowedTools: config.allowedTools, ...(model ? { model } : {}) }, budgetShare(config.runBudgetUsd - this.totalCostUsd));
@@ -1005,6 +1036,7 @@ export function resumeRunner(state: RunState, options: { root: string; config: R
       ...(state.model ? { model: state.model } : {}),
       agents: state.agents,
       ...(state.reviewerNote ? { reviewerNote: state.reviewerNote } : {}),
+      ...(state.extraInstructions ? { extraInstructions: state.extraInstructions } : {}),
       ...(options.deps ? { deps: options.deps } : {}),
     },
     state,
