@@ -39,7 +39,7 @@ The system MUST expose `initOpenSpec(root)` that creates `openspec/specs/`, `ope
 - **THEN** `openspec/project.md` still contains exactly "custom"
 
 ### Requirement: Repo config with safe defaults
-The system MUST load `<root>/.ralph/config.json` if present and merge it over defaults: `allowedTools` = the default list for the effective language (Node: `["Read","Edit","Write","Glob","Grep","Bash(npm run *)","Bash(npm test*)","Bash(npx vitest *)"]`; other languages as listed in notes 7.4; never a bare `Bash` or `Bash(*)`), `model` = unset, `maxAttemptsPerTask` = 3, `runBudgetUsd` = 5, `checkpointCommits` = false, `isolation` = `"branch"`, `failFastValidators` = true, `validators` = auto-detected. A config whose `permissionMode` is `"bypassPermissions"` SHALL be rejected. An `isolation` value other than `"branch"` or `"none"` SHALL be rejected. A non-boolean `failFastValidators` SHALL be rejected.
+The system MUST load `<root>/.ralph/config.json` if present and merge it over defaults: `allowedTools` = the default list for the effective language (Node: `["Read","Edit","Write","Glob","Grep","Bash(npm run *)","Bash(npm test*)","Bash(npx vitest *)","Bash(node --test*)"]`; other languages as listed in notes 7.4; never a bare `Bash` or `Bash(*)`), `model` = unset, `maxAttemptsPerTask` = 3, `runBudgetUsd` = 5, `checkpointCommits` = false, `isolation` = `"branch"`, `failFastValidators` = true, `validators` = auto-detected. A config whose `permissionMode` is `"bypassPermissions"` SHALL be rejected. An `isolation` value other than `"branch"` or `"none"` SHALL be rejected. A non-boolean `failFastValidators` SHALL be rejected.
 
 #### Scenario: Defaults without config
 - **GIVEN** no `.ralph/config.json` in a Node repo

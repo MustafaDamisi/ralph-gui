@@ -69,6 +69,7 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
     `- Implement only task ${task.id}. Keep the change small and test-backed.`,
     '- Do NOT edit checkboxes in tasks.md. The tool ticks the task itself once the validators pass.',
     '- Add or update tests for the behavior you implement.',
+    '- The validators must pass when you finish. If the task asks for tests that can only pass after a later task, mark those tests skipped or todo with a one-line reason instead of leaving them failing.',
     `- ${SINGLE_TEST_LINE}`,
     `- ${TERSE_LINE}`,
     '',

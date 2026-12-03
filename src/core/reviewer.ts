@@ -64,6 +64,7 @@ export function buildReviewerPrompt({ change, task, specPaths, diff: fullDiff, f
     '## How to judge',
     '- Judge ONLY whether the diff implements this task as the task text and the spec scenarios require.',
     '- The validators (tests, typecheck, lint, build) already passed; do not re-check style or formatting.',
+    '- The validators must keep passing: never request a change that would make them fail (for example making tests fail on purpose, or removing a skip/todo that keeps unfinished work green), even if the task text asks for failing tests. Mention such a mismatch as a low finding at most.',
     '- Use "high" for a requirement or scenario that is missing or wrong, "medium" for a real bug or a scenario without a meaningful test, "low" for minor suggestions.',
     '- Request changes only for high or medium problems.',
     `- ${TERSE_LINE} (Your answer format below takes precedence.)`,

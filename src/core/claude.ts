@@ -58,6 +58,8 @@ export function parseUsage(usage: unknown): TokenUsage | undefined {
     const v = u[from];
     if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[to] = v;
   }
+  // The CLI reports all zeros when a call ends with an error (e.g. budget exceeded): that is "unknown", not 0.
+  if (Object.values(out).every((v) => v === 0)) return undefined;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 

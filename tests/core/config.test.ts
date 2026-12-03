@@ -24,6 +24,7 @@ describe('loadConfig', () => {
       'Bash(npm run *)',
       'Bash(npm test*)',
       'Bash(npx vitest *)',
+      'Bash(node --test*)',
     ]);
   });
 

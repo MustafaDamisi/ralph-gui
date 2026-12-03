@@ -78,7 +78,8 @@ function round(n: number): number {
 
 /** Summarizes one run's events; undefined when the log does not start with run_started. */
 export function summarize(id: string, events: RunEvent[], activeRunId?: string): RunSummary | undefined {
-  const first = events[0];
+  // Normally the first event; older logs may start with a system line written before it.
+  const first = events.find((e) => e.type === 'run_started');
   if (!first || first.type !== 'run_started') return undefined;
   // A paused run gets run_paused, then run_resumed and later run_finished: the last of these wins.
   let finished: Extract<RunEvent, { type: 'run_finished' }> | undefined;
@@ -284,6 +285,19 @@ interface Candidate {
   full: () => Promise<RunSummary>;
 }
 
+/** The run_started event among the first few lines (a system line may come before it in older logs). */
+function firstRunStarted(text: string): Extract<RunEvent, { type: 'run_started' }> | undefined {
+  let start = 0;
+  for (let i = 0; i < 10 && start < text.length; i++) {
+    const end = text.indexOf('\n', start);
+    const e = parseOne(text.slice(start, end === -1 ? undefined : end));
+    if (e?.type === 'run_started') return e;
+    if (end === -1) break;
+    start = end + 1;
+  }
+  return undefined;
+}
+
 function lastLine(text: string): string | undefined {
   const lines = text.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) if (lines[i]!.trim() !== '') return lines[i];
@@ -324,8 +338,8 @@ async function candidates(root: string, activeRunId?: string): Promise<Candidate
   for (const entry of texts) {
     if (!entry) continue;
     const { id, text } = entry;
-    const first = parseOne(text.slice(0, text.indexOf('\n') === -1 ? undefined : text.indexOf('\n')));
-    if (!first || first.type !== 'run_started') continue;
+    const first = firstRunStarted(text);
+    if (!first) continue;
     const last = parseOne(lastLine(text));
     let full: RunSummary | undefined;
     const fullSummary = async (): Promise<RunSummary> => (full ??= summarize(id, parseLines(text), activeRunId)!);
@@ -511,8 +525,7 @@ export async function pruneRuns(root: string, retentionDays: number, now: number
     } catch {
       continue;
     }
-    const firstBreak = text.indexOf('\n');
-    const first = parseOne(firstBreak === -1 ? text : text.slice(0, firstBreak));
+    const first = firstRunStarted(text);
     const started = first ? Date.parse(first.ts) : Number.NaN;
     if (!Number.isFinite(started) || started >= cutoff) continue;
     const state = await readFile(path.join(runsDir(root), `${id}.state.json`), 'utf8').catch(() => undefined);

@@ -87,7 +87,11 @@ export class PlanRun extends BaseRun {
   }
 }
 
-export const COMMIT_MESSAGE_BUDGET_USD = 0.1;
+/**
+ * Claude Code's own system prompt alone costs more than $0.10 with Opus, so a lower budget makes the
+ * CLI stop with an error after the message is written. $0.50 covers one call with any model.
+ */
+export const COMMIT_MESSAGE_BUDGET_USD = 0.5;
 
 export type ModelSource = 'picker' | 'settings' | 'default';
 
@@ -121,6 +125,8 @@ export class CommitMessageRun extends BaseRun {
   costUsd = 0;
   readonly model: string | undefined;
   readonly modelSource: ModelSource;
+  /** The last text Claude wrote, kept in case the CLI ends with an error after writing the message. */
+  private lastText: string | undefined;
 
   constructor(private readonly options: CommitMessageRunOptions) {
     super(options.root, options.config, options.deps);
@@ -136,12 +142,31 @@ export class CommitMessageRun extends BaseRun {
     const outcome = await this.runClaudeAttempt(buildCommitMessageArgs(this.options.diff, this.model), undefined, 1);
     if (outcome === undefined) return { status: 'stopped' };
     this.costUsd = outcome.costUsd;
-    const message = parseCommitMessage(outcome.text);
-    if (outcome.isError || message === '') {
-      return { status: 'failed', extra: { error: outcome.isError ? (outcome.text ?? 'Claude returned an error') : 'Claude returned an empty message' } };
+    const overBudget = outcome.costUsd >= COMMIT_MESSAGE_BUDGET_USD;
+    // The CLI may end with an error (e.g. the budget ran out) after Claude already wrote the message: keep it.
+    const message = parseCommitMessage(outcome.isError ? (outcome.text && outcome.text.trim() !== '' ? outcome.text : this.lastText) : outcome.text);
+    if (message === '') {
+      const why = overBudget
+        ? `Claude stopped before answering: the commit message budget of $${COMMIT_MESSAGE_BUDGET_USD.toFixed(2)} was used up (this call cost $${outcome.costUsd.toFixed(2)}). Pick a cheaper model, or set commitModel in Settings.`
+        : outcome.isError
+          ? `Claude ended with an error${outcome.text ? `: ${outcome.text}` : ''} (exit code ${outcome.exitCode ?? 'none'}).`
+          : 'Claude returned an empty message';
+      return { status: 'failed', extra: { error: why } };
+    }
+    if (outcome.isError) {
+      this.emit({
+        type: 'log',
+        text: `Claude ended with an error after writing the message${overBudget ? ` (budget $${COMMIT_MESSAGE_BUDGET_USD.toFixed(2)} used up, cost $${outcome.costUsd.toFixed(2)})` : ''}; using the message it wrote.`,
+        stream: 'system',
+      });
     }
     this.message = message;
     return { status: 'completed' };
+  }
+
+  protected override emit(body: Parameters<BaseRun['emit']>[0]): void {
+    super.emit(body);
+    if (body.type === 'log' && body.stream === 'stdout' && !body.text.startsWith('→ ') && !/^Claude session started/.test(body.text)) this.lastText = body.text;
   }
 }
 

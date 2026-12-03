@@ -38,14 +38,14 @@ export function detectLanguage(root: string): DetectedLanguage {
 
 const BASE_TOOLS = ['Read', 'Edit', 'Write', 'Glob', 'Grep'] as const;
 const SHELL_TOOLS: Record<ProjectLanguage, readonly string[]> = {
-  node: ['Bash(npm run *)', 'Bash(npm test*)', 'Bash(npx vitest *)'],
+  node: ['Bash(npm run *)', 'Bash(npm test*)', 'Bash(npx vitest *)', 'Bash(node --test*)'],
   python: ['Bash(python -m pytest *)', 'Bash(python -m unittest *)', 'Bash(ruff *)', 'Bash(mypy *)'],
   go: ['Bash(go test *)', 'Bash(go vet *)', 'Bash(go build *)', 'Bash(go fmt *)'],
   rust: ['Bash(cargo test *)', 'Bash(cargo clippy *)', 'Bash(cargo build *)', 'Bash(cargo fmt *)'],
   php: ['Bash(vendor/bin/phpunit *)', 'Bash(composer *)'],
   java: ['Bash(mvn test *)', 'Bash(./gradlew test *)'],
   // Unknown repos keep today's defaults.
-  unknown: ['Bash(npm run *)', 'Bash(npm test*)', 'Bash(npx vitest *)'],
+  unknown: ['Bash(npm run *)', 'Bash(npm test*)', 'Bash(npx vitest *)', 'Bash(node --test*)'],
 };
 
 /** The default `allowedTools` for a language. Never a bare `Bash` or `Bash(*)`. */

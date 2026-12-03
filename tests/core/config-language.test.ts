@@ -131,7 +131,7 @@ describe('Language config key and default tools', () => {
     for (const lang of [...LANGUAGES, 'unknown' as const]) {
       for (const tool of defaultAllowedTools(lang)) expect(tool).not.toMatch(/^Bash(\(\s*\*\s*\))?$/);
     }
-    expect(defaultAllowedTools('node')).toEqual(['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(npm run *)', 'Bash(npm test*)', 'Bash(npx vitest *)']);
+    expect(defaultAllowedTools('node')).toEqual(['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(npm run *)', 'Bash(npm test*)', 'Bash(npx vitest *)', 'Bash(node --test*)']);
     expect(configWarnings(mergeConfig({ allowedTools: ['Read', 'Bash'] }, [], 'python'))).toHaveLength(1);
   });
 

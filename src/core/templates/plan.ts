@@ -19,6 +19,7 @@ Convert the user's idea into an OpenSpec change proposal with clear, testable ac
 - Keep scope explicit; list non-goals.
 - Only create or edit files under \`openspec/changes/<change-name>/\`. Do not touch source code.
 - Do not run shell commands. You only have file tools.
+- Every task must leave the validators (tests, typecheck, lint, build) passing when it is done, because the runner only accepts a task whose validators pass. Write tests in the same task as the code they cover. Never plan a task whose finished state is failing tests (no separate "red phase" or "write failing tests first" tasks).
 
 ## Procedure
 1. Read \`openspec/project.md\` and the relevant specs under \`openspec/specs/\`.

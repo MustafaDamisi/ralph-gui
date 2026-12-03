@@ -25,7 +25,7 @@ Ralph GUI looks for one marker file at the repository root (no recursive search,
 
 | Language | Detected by | Validators detected (only when the tool's config is present) | Default shell tools |
 | --- | --- | --- | --- |
-| Node | `package.json` | `typecheck`, `test`, `lint`, `build` scripts, run with the lockfile's package manager (`pnpm run`, `yarn`, `bun run`, else `npm run`) | `npm run *`, `npm test*`, `npx vitest *` |
+| Node | `package.json` | `typecheck`, `test`, `lint`, `build` scripts, run with the lockfile's package manager (`pnpm run`, `yarn`, `bun run`, else `npm run`) | `npm run *`, `npm test*`, `npx vitest *`, `node --test*` |
 | Python | `pyproject.toml`, `requirements.txt`, `pytest.ini`, `setup.py`, `Pipfile` | `mypy .` (mypy config), `python -m pytest -q` (pytest config) else `python -m unittest`, `ruff check .` (ruff config) else `flake8 .` (flake8 config) | `python -m pytest *`, `python -m unittest *`, `ruff *`, `mypy *` |
 | Go | `go.mod` | `go test ./...`, `go vet ./...`, `go build ./...` | `go test/vet/build/fmt *` |
 | Rust | `Cargo.toml` | `cargo test`, `cargo clippy -- -D warnings` (if clippy is mentioned in `Cargo.toml` or `.cargo/config.toml`), `cargo build` | `cargo test/clippy/build/fmt *` |
@@ -98,7 +98,7 @@ Every run is logged to `<repo>/.ralph/runs/<runId>.jsonl`, and the History tab i
 
 When the repository has uncommitted changes, Overview shows **Commit with AI**. It works in two steps, and nothing is committed until you click **Commit**:
 
-1. **Generate message** (read-only): tick the files to include, then one short Claude call writes a Conventional Commits message (`type(scope): subject`, at most 72 characters, plus 2–6 bullets) from their diff. Edit it freely, or **Regenerate**. The dialog shows the cost of the call (budget $0.10), and the call appears in History as a `commit-message` run.
+1. **Generate message** (read-only): tick the files to include, then one short Claude call writes a Conventional Commits message (`type(scope): subject`, at most 72 characters, plus 2–6 bullets) from their diff. Edit it freely, or **Regenerate**. The dialog shows the cost of the call (budget $0.50; if Claude runs over it after writing the message, the message is still used), and the call appears in History as a `commit-message` run.
 2. **Commit**: stages exactly the ticked files and commits only them, with your git hooks running. If a hook fails, its output is shown and nothing is committed.
 
 **Never sent to Claude:** files that may contain secrets (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*.json`). They're listed as "excluded from AI preview" and unchecked; tick one only if you really mean to commit it. Lockfiles and binary files appear only by name in the summary, and the diff is cut at 8,000 characters. `.ralph/` and ignored files are never listed.
@@ -247,7 +247,7 @@ All keys are optional and merged over these defaults:
 
 ```json
 {
-  "allowedTools": ["Read", "Edit", "Write", "Glob", "Grep", "Bash(npm run *)", "Bash(npm test*)", "Bash(npx vitest *)"],
+  "allowedTools": ["Read", "Edit", "Write", "Glob", "Grep", "Bash(npm run *)", "Bash(npm test*)", "Bash(npx vitest *)", "Bash(node --test*)"],
   "model": null,
   "maxAttemptsPerTask": 3,
   "runBudgetUsd": 5,

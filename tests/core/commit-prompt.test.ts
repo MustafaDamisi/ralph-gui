@@ -12,7 +12,7 @@ describe('Commit message run', () => {
     const args = buildCommitMessageArgs('diff --git a/x b/x\n+hello', undefined);
     const joined = args.join(' ');
     expect(joined).toContain('--permission-mode default');
-    expect(joined).toContain('--max-budget-usd 0.1');
+    expect(joined).toContain('--max-budget-usd 0.5');
     expect(args).not.toContain('--allowedTools');
     expect(args).not.toContain('--model');
     const prompt = args[1]!;

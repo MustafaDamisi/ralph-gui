@@ -445,7 +445,8 @@ export class ImplementRun extends BaseRun {
   }
 
   /** Creates or continues the run branch and review session. */
-  private async setUpBranch(change: string): Promise<void> {
+  /** Returns a line to log once run_started is out (so a run's log always starts with run_started). */
+  private async setUpBranch(change: string): Promise<string | undefined> {
     const git = this.git;
     const branch = await git.currentBranch();
     const existing = await pendingSessionForBranch(this.root, branch);
@@ -456,11 +457,13 @@ export class ImplementRun extends BaseRun {
       await git.createBranch(this.session.branch);
       await saveSession(this.root, this.session);
     }
+    let note: string | undefined;
     if (this.isolation.planPaths.length > 0) {
       await git.commitAll(`ralph: plan ${change}`, `Ralph-Session: ${this.session.id}`);
-      this.emit({ type: 'log', text: `Committed the uncommitted plan files of ${change} to ${this.session.branch}.`, stream: 'system' });
+      note = `Committed the uncommitted plan files of ${change} to ${this.session.branch}.`;
     }
     this.lastGood = await git.headCommit();
+    return note;
   }
 
   /** Sequential runs work in the repo itself. */
@@ -754,13 +757,14 @@ export class ImplementRun extends BaseRun {
       // Selected tasks that are already done count as finished in the saved state.
       for (const t of all) if (selected.has(t.id) && t.done) this.taskStatus.set(t.id, 'done');
 
-      if (this.isolation.isolation === 'branch' && queue.length > 0) await this.setUpBranch(change);
+      const planNote = this.isolation.isolation === 'branch' && queue.length > 0 ? await this.setUpBranch(change) : undefined;
       this.emit({
         ...started,
         isolation: this.isolation.isolation,
         ...(this.isolation.warning ? { warning: this.isolation.warning } : {}),
         ...(this.session ? { sessionId: this.session.id, branch: this.session.branch } : {}),
       });
+      if (planNote) this.emit({ type: 'log', text: planNote, stream: 'system' });
 
       const unknown = taskIds.filter((id) => !all.some((t) => t.id === id));
       if (unknown.length > 0) this.emit({ type: 'log', text: `Unknown task ids ignored: ${unknown.join(', ')}`, stream: 'system' });
