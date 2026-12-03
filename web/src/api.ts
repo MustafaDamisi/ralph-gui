@@ -245,10 +245,14 @@ export interface Api {
   discardRun(runId: string): Promise<void>;
   /** Paused and interrupted runs of the current repo, newest first. */
   listResumable(): Promise<ResumableRun[]>;
-  /** Streams a run's events; returns a function that closes the stream. Closes itself after run_finished or run_paused. */
-  subscribe(runId: string, onEvent: (event: RunEvent) => void): () => void;
+  /**
+   * Streams a run's events (from `options.from`, default 0); returns a function that closes the stream.
+   * Closes itself after run_finished or run_paused. A dropped connection is retried once from the last
+   * event seen; if that fails too, `onLost` is called.
+   */
+  subscribe(runId: string, onEvent: (event: RunEvent) => void, options?: { from?: number; onLost?: () => void }): () => void;
   getReview(id: string): Promise<ReviewInfo>;
-  getTaskDiff(id: string, taskId: string): Promise<string>;
+  getTaskDiff(id: string, taskId: string): Promise<Truncatable & { text: string }>;
   acceptTask(id: string, taskId: string): Promise<ReviewInfo>;
   rejectTask(id: string, taskId: string): Promise<ReviewInfo>;
   retryTask(id: string, taskId: string, note: string, mode: RunMode, model?: string): Promise<{ runId: string }>;
@@ -263,7 +267,11 @@ export interface Api {
   exportHistoryUrl(format: 'csv' | 'json', query?: HistoryQuery): string;
   /** Deletes a run's log and state file. */
   deleteRun(id: string): Promise<void>;
-  getRunLog(id: string): Promise<RunEvent[]>;
+  /** Removes leftover worktrees of runs that are not active, paused or interrupted. */
+  pruneWorktrees(): Promise<{ removed: string[] }>;
+  /** Deletes run logs older than retentionDays (paused and interrupted runs are kept). */
+  pruneRuns(): Promise<{ deleted: string[]; retentionDays: number }>;
+  getRunLog(id: string): Promise<Truncatable & { events: RunEvent[] }>;
   getConfig(): Promise<ConfigInfo>;
   saveConfig(values: ConfigValues): Promise<ConfigInfo>;
   listSpecs(): Promise<SpecSummary[]>;
@@ -279,7 +287,13 @@ export interface Api {
   terminalResize(id: string, cols: number, rows: number): Promise<void>;
   closeTerminal(id: string): Promise<void>;
   /** Streams a terminal's output (replayed from `from`); returns a function that closes the stream. */
-  openTerminalStream(id: string, onEvent: (event: TerminalStreamEvent) => void): Promise<() => void>;
+  openTerminalStream(id: string, onEvent: (event: TerminalStreamEvent) => void, onLost?: () => void): Promise<() => void>;
+}
+
+/** Big diffs and logs are cut by the server; `fullUrl` downloads them whole. */
+export interface Truncatable {
+  truncated?: boolean;
+  fullUrl?: string;
 }
 
 export interface TerminalInfo {
@@ -361,8 +375,7 @@ export function createApi(deps: ApiDeps = {}): Api {
     previewArchive: (change) => send('POST', `/api/changes/${encodeURIComponent(change)}/archive/preview`, {}),
     startValidate: () => send('POST', '/api/validate'),
     getReview: (id) => request<ReviewInfo>(`/api/reviews/${encodeURIComponent(id)}`),
-    getTaskDiff: async (id, taskId) =>
-      (await request<{ text: string }>(`/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/diff`)).text,
+    getTaskDiff: (id, taskId) => request<Truncatable & { text: string }>(`/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/diff`),
     acceptTask: (id, taskId) => send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/accept`),
     rejectTask: (id, taskId) => send('POST', `/api/reviews/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/reject`),
     retryTask: (id, taskId, note, mode, model) =>
@@ -378,7 +391,9 @@ export function createApi(deps: ApiDeps = {}): Api {
     deleteRun: async (id) => {
       await send('DELETE', `/api/runs/${encodeURIComponent(id)}`);
     },
-    getRunLog: async (id) => (await request<{ events: RunEvent[] }>(`/api/runs/${encodeURIComponent(id)}/log`)).events,
+    pruneWorktrees: () => send('POST', '/api/worktrees/prune', {}),
+    pruneRuns: () => send('POST', '/api/runs/prune', {}),
+    getRunLog: (id) => request<Truncatable & { events: RunEvent[] }>(`/api/runs/${encodeURIComponent(id)}/log`),
     getConfig: () => request<ConfigInfo>('/api/config'),
     saveConfig: (values) => send('PUT', '/api/config', values),
     listSpecs: () => request<SpecSummary[]>('/api/specs'),
@@ -401,27 +416,50 @@ export function createApi(deps: ApiDeps = {}): Api {
     closeTerminal: async (id) => {
       await terminalCall('DELETE', `/api/terminals/${encodeURIComponent(id)}`);
     },
-    openTerminalStream: async (id, onEvent) => {
+    openTerminalStream: async (id, onEvent, onLost) => {
       if (!ES) throw new Error('EventSource is not available');
+      const Source = ES;
       const token = await sessionToken();
-      const source = new ES(`/api/terminals/${encodeURIComponent(id)}/stream?token=${encodeURIComponent(token)}`);
+      let next = 0;
+      let retried = false;
       let closed = false;
+      let source: EventSourceLike | undefined;
       const close = (): void => {
         if (!closed) {
           closed = true;
-          source.close();
+          source?.close();
         }
       };
-      source.onmessage = (msg) => {
-        let event: TerminalStreamEvent;
-        try {
-          event = JSON.parse(msg.data) as TerminalStreamEvent;
-        } catch {
-          return;
-        }
-        onEvent(event);
-        if (event.type === 'exit') close();
+      const open = (): void => {
+        const s = new Source(`/api/terminals/${encodeURIComponent(id)}/stream?token=${encodeURIComponent(token)}${next > 0 ? `&from=${next}` : ''}`);
+        source = s;
+        s.onmessage = (msg) => {
+          let event: TerminalStreamEvent;
+          try {
+            event = JSON.parse(msg.data) as TerminalStreamEvent;
+          } catch {
+            return;
+          }
+          if (event.type === 'data') {
+            if (event.seq < next) return;
+            next = event.seq + 1;
+          }
+          onEvent(event);
+          if (event.type === 'exit') close();
+        };
+        s.onerror = () => {
+          if (closed || source !== s) return;
+          s.close();
+          if (!retried) {
+            retried = true;
+            open();
+          } else {
+            closed = true;
+            onLost?.();
+          }
+        };
       };
+      open();
       return close;
     },
     stopRun: async (runId) => {
@@ -439,26 +477,47 @@ export function createApi(deps: ApiDeps = {}): Api {
     getGitStatus: () => request('/api/git/status'),
     previewCommitMessage: (files, model) => send('POST', '/api/git/commit/preview', model ? { files, model } : { files }),
     commitFiles: (message, files) => send('POST', '/api/git/commit', { message, files }),
-    subscribe(runId, onEvent) {
+    subscribe(runId, onEvent, options = {}) {
       if (!ES) throw new Error('EventSource is not available');
-      const source = new ES(`/api/runs/${encodeURIComponent(runId)}/events`);
+      const Source = ES;
+      let lastSeq = (options.from ?? 0) - 1;
+      let retried = false;
       let closed = false;
+      let source: EventSourceLike | undefined;
       const close = (): void => {
         if (closed) return;
         closed = true;
-        source.close();
+        source?.close();
       };
-      source.onmessage = (msg) => {
-        let event: RunEvent;
-        try {
-          event = JSON.parse(msg.data) as RunEvent;
-        } catch {
-          return;
-        }
-        onEvent(event);
-        // The server ends the stream after run_finished/run_paused; close so the browser does not reconnect.
-        if (event.type === 'run_finished' || event.type === 'run_paused') close();
+      const open = (from: number): void => {
+        const s = new Source(`/api/runs/${encodeURIComponent(runId)}/events${from > 0 ? `?from=${from}` : ''}`);
+        source = s;
+        s.onmessage = (msg) => {
+          let event: RunEvent;
+          try {
+            event = JSON.parse(msg.data) as RunEvent;
+          } catch {
+            return;
+          }
+          if (event.seq <= lastSeq) return; // already delivered before a reconnect
+          lastSeq = event.seq;
+          onEvent(event);
+          // The server ends the stream after run_finished/run_paused; close so the browser does not reconnect.
+          if (event.type === 'run_finished' || event.type === 'run_paused') close();
+        };
+        s.onerror = () => {
+          if (closed || source !== s) return;
+          s.close();
+          if (!retried) {
+            retried = true;
+            open(lastSeq + 1);
+          } else {
+            closed = true;
+            options.onLost?.();
+          }
+        };
       };
+      open(options.from ?? 0);
       return close;
     },
   };

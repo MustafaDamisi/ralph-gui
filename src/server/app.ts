@@ -2,6 +2,10 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { checkClaudeAvailable } from '../core/claude.js';
 import { streamSSE } from 'hono/streaming';
 import { contextPaths, isValidChangeName, readChange, resolveInsideChange, tasksPath } from '../core/change.js';
 import { deleteTask, insertTask, moveTask, parseTasks, TaskEditError, updateTask, type Task } from '../core/tasks-file.js';
@@ -9,6 +13,7 @@ import { ConfigError, isValidModelId, configPath, configWarnings, DEFAULT_CONFIG
 import {
   deleteRun,
   exportHistory,
+  pruneRuns,
   historyCsv,
   historyStats,
   MAX_PAGE,
@@ -44,7 +49,8 @@ import { TerminalLimitError, TerminalManager, TerminalNotFoundError, TerminalUna
 import { GitSetupError, initRepository, makeInitialCommit, previewInitialCommit } from '../core/git-setup.js';
 import { defaultLauncher, hasWindowsTerminal, LAUNCH_TARGETS, launchCommand, type LaunchTarget, type Launcher } from '../core/launch.js';
 import { checkResume, createRunner, implementPromptFor, resumeRunner, type RunnerDeps } from '../core/runner.js';
-import { deleteRunState, listResumable, markInterrupted, readRunState, RunStateError, type RunState } from '../core/run-state.js';
+import { deleteRunState, listResumable, listRunStates, markInterrupted, readRunState, RunStateError, type RunState } from '../core/run-state.js';
+import { pruneWorktrees } from '../core/worktree.js';
 import { ArchiveRun, CommitMessageRun, computeChangeMerge, PlanRun, planPromptFor, ValidateRun } from '../core/runs.js';
 import { ArchiveError } from '../core/archive.js';
 import { buildCommitDiff } from '../core/commit.js';
@@ -55,6 +61,26 @@ import { streamRunEvents } from './sse.js';
 export const DEFAULT_PORT = 4317;
 const MAX_KEPT_RUNS = 20;
 const COMMIT_PREVIEW_TIMEOUT_MS = 60_000;
+const MB = 1024 * 1024;
+/** Diffs and run logs above this are cut in JSON answers; `?raw=1` downloads them whole. */
+export const PAYLOAD_LIMIT_CHARS = 2 * MB;
+/** Request body limits: change files may be larger than everything else. */
+export const BODY_LIMIT_BYTES = 1 * MB;
+export const FILE_BODY_LIMIT_BYTES = 5 * MB;
+
+/** The package version, from package.json next to src/ (dev) or dist/ (built). */
+export function packageVersion(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const rel of ['../../package.json', '../../../package.json']) {
+    try {
+      const pkg = JSON.parse(readFileSync(path.join(here, rel), 'utf8')) as { name?: string; version?: string };
+      if (pkg.name === 'ralph-gui' && typeof pkg.version === 'string') return pkg.version;
+    } catch {
+      // try the next location
+    }
+  }
+  return 'unknown';
+}
 const EXTRA_INSTRUCTIONS_MAX = 4000;
 const RUN_KINDS = ['implement', 'plan', 'validate', 'archive', 'commit-message'];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -121,6 +147,8 @@ export interface AppOptions {
   launcher?: Launcher;
   /** Built-in terminal sessions (injected in tests). */
   terminals?: TerminalManager;
+  /** Whether the Claude CLI can run, for /api/health (injected in tests; the default runs `claude --version` once). */
+  claudeCheck?: () => boolean;
 }
 
 export interface AppState {
@@ -129,6 +157,8 @@ export interface AppState {
   readonly terminals: TerminalManager;
   /** Per-start secret required by terminal endpoints. */
   readonly sessionToken: string;
+  /** Settles when the startup clean-up (orphan worktrees) has finished. */
+  readonly startup: Promise<void>;
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -177,9 +207,29 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
   };
   detectInterrupted();
 
+  /** Runs whose worktrees must survive a prune: the active one, and paused or interrupted ones. */
+  const keepRunIds = (): string[] => [
+    ...(activeRun ? [activeRun.id] : []),
+    ...listRunStates(root)
+      .filter((s) => s.status === 'paused' || s.status === 'interrupted')
+      .map((s) => s.runId),
+  ];
+  // A server killed mid-run leaves worktrees behind; remove them once at start.
+  const startup = pruneWorktrees(root, { keepRunIds: keepRunIds() }, options.deps?.git).then(
+    () => undefined,
+    () => undefined,
+  );
+
   const app = new Hono();
 
   // DNS-rebinding and cross-site protection: only our own host, and only same-origin writes.
+  // Body size limits, checked before any handler parses the body.
+  app.use('/api/*', async (c, next) => {
+    if (c.req.method === 'GET' || c.req.method === 'HEAD') return next();
+    const limit = c.req.method === 'PUT' && /^\/api\/changes\/[^/]+\/files$/.test(c.req.path) ? FILE_BODY_LIMIT_BYTES : BODY_LIMIT_BYTES;
+    return bodyLimit({ maxSize: limit, onError: (ctx) => ctx.json({ error: `Request body too large (limit ${limit / MB} MB)` }, 413) })(c, next);
+  });
+
   app.use('*', async (c, next) => {
     const host = c.req.header('host') ?? new URL(c.req.url).host;
     if (!allowedHosts.has(host)) return c.json({ error: 'Forbidden host' }, 403);
@@ -216,6 +266,24 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
 
   const busy = (c: Context): Response =>
     c.json({ error: 'A run is already active', activeRunId: activeRun?.id }, 409);
+
+  // --- health ------------------------------------------------------------
+
+  let claudeOk: boolean | undefined;
+  const claudeCheck =
+    options.claudeCheck ??
+    ((): boolean => {
+      try {
+        checkClaudeAvailable();
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  app.get('/api/health', (c) => {
+    claudeOk ??= claudeCheck();
+    return c.json({ ok: true, version: packageVersion(), claude: claudeOk ? 'ok' : 'missing' });
+  });
 
   // --- workspace ---------------------------------------------------------
 
@@ -499,6 +567,25 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     return c.json({ runId: run.id }, 202);
   });
 
+  // --- maintenance -------------------------------------------------------
+
+  app.post('/api/worktrees/prune', async (c) => {
+    if (activeRun) return busy(c);
+    return c.json({ removed: await pruneWorktrees(root, { keepRunIds: keepRunIds() }, options.deps?.git) });
+  });
+
+  app.post('/api/runs/prune', async (c) => {
+    let retentionDays = DEFAULT_CONFIG.retentionDays;
+    try {
+      retentionDays = (await loadConfig(root)).retentionDays;
+    } catch {
+      // an invalid config falls back to the default retention
+    }
+    const deleted = (await pruneRuns(root, retentionDays, nowDate().getTime())).filter((id) => id !== activeRun?.id);
+    for (const id of deleted) runs.delete(id);
+    return c.json({ deleted, retentionDays });
+  });
+
   // --- pause and resume (registered before /api/runs/:id) ---------------
   app.get('/api/runs/resumable', (c) => c.json(listResumable(root)));
 
@@ -603,7 +690,13 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
   app.get('/api/reviews/:id/tasks/:taskId/diff', async (c) => {
     try {
       const session = await loadSession(root, c.req.param('id'));
-      return c.json({ text: await taskDiff(reviewCtx(), session, c.req.param('taskId')) });
+      const text = await taskDiff(reviewCtx(), session, c.req.param('taskId'));
+      if (c.req.query('raw') === '1') {
+        return c.body(text, 200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename="${c.req.param('taskId')}.diff"` });
+      }
+      if (text.length <= PAYLOAD_LIMIT_CHARS) return c.json({ text });
+      const fullUrl = `/api/reviews/${encodeURIComponent(c.req.param('id'))}/tasks/${encodeURIComponent(c.req.param('taskId'))}/diff?raw=1`;
+      return c.json({ text: text.slice(0, PAYLOAD_LIMIT_CHARS), truncated: true, fullUrl });
     } catch (err) {
       return reviewFailure(c, err);
     }
@@ -704,8 +797,25 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
   });
 
   app.get('/api/runs/:id/log', async (c) => {
+    const id = c.req.param('id');
     try {
-      return c.json({ events: await readRunLog(root, c.req.param('id')) });
+      const events = await readRunLog(root, id);
+      if (c.req.query('raw') === '1') {
+        const text = await readFile(path.join(root, '.ralph', 'runs', `${id}.jsonl`), 'utf8');
+        return c.body(text, 200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Content-Disposition': `attachment; filename="${id}.jsonl"` });
+      }
+      // Keep the events from the start until the payload reaches the limit.
+      let size = 0;
+      let kept = events.length;
+      for (let i = 0; i < events.length; i++) {
+        size += JSON.stringify(events[i]).length + 1;
+        if (size > PAYLOAD_LIMIT_CHARS) {
+          kept = i;
+          break;
+        }
+      }
+      if (kept === events.length) return c.json({ events });
+      return c.json({ events: events.slice(0, kept), truncated: true, fullUrl: `/api/runs/${encodeURIComponent(id)}/log?raw=1` });
     } catch (err) {
       if (err instanceof RunNotFoundError) return c.json({ error: err.message }, 404);
       throw err;
@@ -1100,6 +1210,7 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
   }
 
   const state: AppState = {
+    startup,
     get activeRun() {
       return activeRun;
     },

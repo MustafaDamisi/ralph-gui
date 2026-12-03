@@ -30,7 +30,7 @@ function SessionView({ api, id, active, viewFactory, onExited }: { api: Api; id:
           view.write(`\r\n[process exited with code ${event.code ?? 'unknown'}]\r\n`);
           onExited(id);
         }
-      });
+      }, () => view.write('\r\n[Connection lost. Close this tab and open a new terminal to continue.]\r\n'));
       if (disposed) closeStream();
     })();
     return () => {

@@ -10,8 +10,10 @@ const KEEPALIVE_MS = 15_000;
  * `run_finished` (or `run_paused`), so clients should close their EventSource when they see it.
  */
 export function streamRunEvents(c: Context, run: Run): Response {
+  // Resume after the last event the client saw: the browser's Last-Event-ID, or ?from=<seq> from our own retry.
   const lastId = Number.parseInt(c.req.header('last-event-id') ?? '', 10);
-  const from = Number.isFinite(lastId) ? lastId + 1 : 0;
+  const fromQuery = Number.parseInt(c.req.query('from') ?? '', 10);
+  const from = Number.isFinite(lastId) ? lastId + 1 : Number.isFinite(fromQuery) && fromQuery >= 0 ? fromQuery : 0;
 
   return streamSSE(c, async (stream) => {
     const queue: RunEvent[] = [];

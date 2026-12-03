@@ -2,3 +2,5 @@ node_modules
 dist
 .ralph/runs
 coverage
+test-results
+playwright-report

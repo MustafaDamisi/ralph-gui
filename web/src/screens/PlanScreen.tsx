@@ -6,6 +6,7 @@ import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.
 import { useRun } from '../runState.js';
 import { PromptModal } from '../components/PromptModal.js';
 import { PlanSummary } from '../components/PlanSummary.js';
+import { ConnectionLost } from '../components/ConnectionLost.js';
 
 interface Props {
   api: Api;
@@ -63,6 +64,7 @@ export function PlanScreen({ api, change, onChangeCreated, attachRunId, root = '
           <span className="muted">Claude gets file tools only (no shell) and writes to openspec/changes/.</span>
         </div>
         {run.error && <p className="error">{run.error}</p>}
+        <ConnectionLost run={run} />
         {viewing && <PromptModal title="Plan prompt" load={async () => (await api.previewPlanPrompt(idea)).prompt} onClose={() => setViewing(false)} />}
         {finished && finished.status === 'completed' && finished.newChanges && finished.newChanges.length > 0 && (
           <>

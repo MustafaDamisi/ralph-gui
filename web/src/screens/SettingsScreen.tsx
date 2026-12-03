@@ -71,6 +71,7 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notify, setNotify] = useState(notifyEnabled);
+  const [maintenance, setMaintenance] = useState<string>();
 
   const apply = useCallback((next: ConfigInfo) => {
     setInfo(next);
@@ -133,6 +134,31 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
             {notificationsSupported() ? '(this browser only; shown when the tab is in the background)' : '(this browser does not support notifications)'}
           </span>
         </label>
+      </div>
+      <div className="card maintenance">
+        <button
+          type="button"
+          onClick={() =>
+            void api.pruneWorktrees().then(
+              (r) => setMaintenance(r.removed.length === 0 ? 'No orphan worktrees.' : `Removed ${r.removed.length} orphan worktree(s): ${r.removed.join(', ')}`),
+              (err: Error) => setMaintenance(err.message),
+            )
+          }
+        >
+          Prune orphan worktrees
+        </button>{' '}
+        <button
+          type="button"
+          onClick={() =>
+            void api.pruneRuns().then(
+              (r) => setMaintenance(r.retentionDays === 0 ? 'retentionDays is 0: runs are kept forever.' : r.deleted.length === 0 ? `No runs older than ${r.retentionDays} days.` : `Deleted ${r.deleted.length} run log(s) older than ${r.retentionDays} days.`),
+              (err: Error) => setMaintenance(err.message),
+            )
+          }
+        >
+          Prune old runs
+        </button>
+        {maintenance && <p className="muted" role="status">{maintenance}</p>}
       </div>
       <p className="muted">
         Saved to <code>.ralph/config.json</code> in this repository. Only values that differ from the defaults are written.

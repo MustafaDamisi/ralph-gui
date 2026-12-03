@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Api, ReviewInfo, RunMode } from '../api.js';
 import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
 import { PromptModal } from '../components/PromptModal.js';
+import { TruncatedNotice } from '../components/TruncatedNotice.js';
 
 interface Props {
   api: Api;
@@ -27,6 +28,8 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted, root = 
   const [session, setSession] = useState<ReviewInfo>();
   const [selected, setSelected] = useState<string>();
   const [diff, setDiff] = useState<string>();
+  /** Set (to the download URL) when the server cut the diff. */
+  const [diffCut, setDiffCut] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [retryFor, setRetryFor] = useState<string>();
@@ -64,8 +67,10 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted, root = 
     setDiff(undefined);
     api
       .getTaskDiff(reviewId, selected)
-      .then((text) => {
-        if (!cancelled) setDiff(text);
+      .then((res) => {
+        if (cancelled) return;
+        setDiff(res.text);
+        setDiffCut(res.truncated ? (res.fullUrl ?? '') : undefined);
       })
       .catch((err: Error) => {
         if (!cancelled) setError(err.message);
@@ -243,6 +248,7 @@ export function ReviewScreen({ api, reviewId, onChanged, onRetryStarted, root = 
         <div className="diff card" aria-label="Diff" role="region">
           {!selected && <p className="muted">Select a task to see its diff.</p>}
           {selected && diff === undefined && <p className="muted">Loading diff…</p>}
+          {selected && diff !== undefined && diffCut !== undefined && <TruncatedNotice fullUrl={diffCut || undefined} what="diff" />}
           {selected &&
             diff !== undefined &&
             diff.split('\n').map((line, i) => (

@@ -266,6 +266,8 @@ The `allowedTools` and `validators` shown are the Node defaults; other languages
 | `model`              | Passed as `--model` when set (e.g. `"sonnet"`).                                                                                                               |
 | `maxAttemptsPerTask` | Loop mode: attempts before a task is `blocked` (default 3).                                                                                                   |
 | `failFastValidators` | Implement runs stop running validators at the first failure (default `true`). Validate and Archive always run all of them.                                    |
+| `validatorTimeoutMs` | A validator running longer than this is killed and fails (default `600000`, 10 minutes).                                                                     |
+| `retentionDays`      | **Prune old runs** deletes logs older than this many days (default `90`; `0` keeps everything). Never automatic.                                              |
 | `runBudgetUsd`       | Max USD per run. Each Claude call also gets `--max-budget-usd` set to the remaining budget.                                                                   |
 | `checkpointCommits`  | Only with `isolation: "none"`: when `true` and the repo is a git repo, `git add -A` + `git commit -m "ralph: <id> <title>"` after each passing task. (Branch mode always commits.) |
 | `editor`             | Command for **Open in… → Editor** (default `code`). Must be a plain command name such as `cursor`; no arguments or paths. |
@@ -298,8 +300,25 @@ Every run is logged as JSON lines to `<repo>/.ralph/runs/<runId>.jsonl`, and rev
 npm run dev -- <path-to-repo>   # API via tsx watch on :4317 + Vite on http://127.0.0.1:5173
 npm run typecheck
 npm test                        # Vitest: core + server in Node, UI in jsdom. Never spawns real claude.
+npm run test:coverage           # the same, with coverage of src/core and src/server (fails below the floor)
+npm run test:e2e                # build, then Playwright + Chromium against the real app with a fake Claude
 npm run lint
 npm run build                   # tsc → dist/, vite → dist/web
 ```
+
+- **Coverage floor:** lines 70%, functions 70%, branches 60% for `src/core/**` and `src/server/**` (the web UI is tested but not measured yet). Today it's about 94% / 93% / 84%.
+- **End-to-end:** `tests/e2e/` covers the happy path (initialize → plan → implement → review → merge), pause and resume, History, and a failing validator. They never run the real `claude`. First run: `npx playwright install chromium`. See `tests/e2e/README.md`.
+- **CI** (`.github/workflows/ci.yml`) runs typecheck, lint, tests with coverage and the build on Node 20 and 22, then the end-to-end tests, on every push to `main` and every pull request.
+- **Performance smoke tests** check that 500 tasks parse, 10,000 events summarize and Implement renders 200 tasks, each in under a second.
+
+### Reliability
+
+- **Hanging validators:** each validator gets `validatorTimeoutMs` (default 10 minutes). After that its process tree is killed and it fails with "Timed out after …ms", instead of hanging the run.
+- **Health:** `GET /api/health` → `{ ok, version, claude: "ok" | "missing" }` (no workspace needed).
+- **Leftover worktrees:** at start, Ralph removes worktrees left by a server that was killed mid-run (never those of paused or interrupted runs). **Settings → Prune orphan worktrees** does the same on demand (`POST /api/worktrees/prune`; 409 while a run is active).
+- **Old logs:** **Settings → Prune old runs** deletes run logs older than `retentionDays` (default 90; `0` keeps everything). Paused and interrupted runs are always kept, and nothing is deleted on a timer (`POST /api/runs/prune`).
+- **Request limits:** JSON bodies are limited to 1 MB (5 MB for saving change files); larger ones get 413.
+- **Big outputs:** diffs and run logs over 2 MB are cut in the UI with "Output truncated — download the full log/diff" (`?raw=1` downloads them whole).
+- **Dropped connections:** a run's live output reconnects once by itself, from the last event it received. If that fails too, the page shows "Connection lost" with a **Reconnect** button.
 
 Layout: `src/core/` (pure logic: workspace, tasks.md, config, Claude process, prompts, runner), `src/server/` (Hono API + SSE), `web/` (React UI), `bin/ralph-gui.ts` (CLI).

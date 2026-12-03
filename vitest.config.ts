@@ -10,6 +10,14 @@ const env = { RALPH_GUI_HOME: path.join(os.tmpdir(), 'ralph-gui-test-home') };
 // everything runs in Node, except tests/ui/** which runs in jsdom.
 export default defineConfig({
   test: {
+    // `npm run test:coverage`: server and core code only (the web UI is covered by its own tests, not measured yet).
+    coverage: {
+      provider: 'v8',
+      include: ['src/core/**', 'src/server/**'],
+      reporter: ['text-summary', 'text'],
+      // The floor CI enforces (measured baseline on 2026-12-03: lines 94%, functions 93%, branches 84%).
+      thresholds: { lines: 70, functions: 70, branches: 60 },
+    },
     projects: [
       {
         test: {

@@ -628,6 +628,7 @@ export class ImplementRun extends BaseRun {
             now: this.deps.now,
             signal: this.signal,
             failFast: config.failFastValidators,
+            timeoutMs: config.validatorTimeoutMs,
             onResult: (r) => this.emit({ type: 'validator_result', ...r, taskId: task.id }),
           });
           if (this.stopped) return await end('stopped');

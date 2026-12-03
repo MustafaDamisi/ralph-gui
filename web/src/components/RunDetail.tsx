@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Api, RunEvent, RunSummary } from '../api.js';
 import { initialRunState, reduceRunEvent, type RunState } from '../runState.js';
 import { LogPanel } from './LogPanel.js';
+import { TruncatedNotice } from './TruncatedNotice.js';
 
 const TRUNCATION_MARKS = ['…(output truncated)', '...(truncated)'];
 
@@ -27,6 +28,7 @@ export function RunDetail({ api, run, onDeleted }: Props) {
   const [replay, setReplay] = useState<RunState>();
   const [error, setError] = useState<string>();
   const [confirming, setConfirming] = useState(false);
+  const [cut, setCut] = useState<string>();
 
   useEffect(() => {
     let cancelled = false;
@@ -35,10 +37,11 @@ export function RunDetail({ api, run, onDeleted }: Props) {
     setConfirming(false);
     api
       .getRunLog(run.id)
-      .then((evs) => {
+      .then((res) => {
         if (cancelled) return;
-        setEvents(evs);
-        setReplay(evs.reduce(reduceRunEvent, initialRunState));
+        setEvents(res.events);
+        setReplay(res.events.reduce(reduceRunEvent, initialRunState));
+        setCut(res.truncated ? (res.fullUrl ?? '') : undefined);
       })
       .catch((err: Error) => {
         if (!cancelled) setError(err.message);
@@ -129,6 +132,7 @@ export function RunDetail({ api, run, onDeleted }: Props) {
       )}
 
       {error && <p className="error">{error}</p>}
+      {cut !== undefined && <TruncatedNotice fullUrl={cut || undefined} />}
       {replay ? <LogPanel lines={replay.logs} label="Run output" /> : !error && <p className="muted">Loading run…</p>}
 
       {confirming ? (

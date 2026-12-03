@@ -48,6 +48,10 @@ export interface RalphConfig {
   projectLanguage: ProjectLanguage;
   /** Implement runs stop validating at the first failing validator (Validate/Archive always run all). */
   failFastValidators: boolean;
+  /** A validator running longer than this is killed and fails (default 10 minutes). */
+  validatorTimeoutMs: number;
+  /** "Prune old runs" deletes run logs older than this many days (0 = keep forever). */
+  retentionDays: number;
   validators: Validator[];
 }
 
@@ -75,6 +79,8 @@ export const DEFAULT_CONFIG: Readonly<BaseConfig> = {
   maxConflictRetries: 3,
   projectLanguage: 'unknown',
   failFastValidators: true,
+  validatorTimeoutMs: 600_000,
+  retentionDays: 90,
 };
 
 export const VALIDATOR_SCRIPTS = ['typecheck', 'test', 'lint', 'build'] as const;
@@ -186,6 +192,16 @@ export function mergeConfig(raw: unknown, detected: Validator[], detectedLanguag
     if (typeof raw.failFastValidators !== 'boolean') throw new ConfigError('failFastValidators must be true or false');
     config.failFastValidators = raw.failFastValidators;
   }
+  if ('validatorTimeoutMs' in raw) {
+    const n = raw.validatorTimeoutMs;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) throw new ConfigError('validatorTimeoutMs must be a positive integer (milliseconds)');
+    config.validatorTimeoutMs = n;
+  }
+  if ('retentionDays' in raw) {
+    const n = raw.retentionDays;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) throw new ConfigError('retentionDays must be an integer of at least 0 (0 keeps runs forever)');
+    config.retentionDays = n;
+  }
   if ('terminal' in raw) {
     if (typeof raw.terminal !== 'boolean') throw new ConfigError('terminal must be true or false');
     config.terminal = raw.terminal;
@@ -253,7 +269,7 @@ export async function loadConfig(root: string): Promise<RalphConfig> {
 }
 
 /** The settings a user may write to `.ralph/config.json`. Anything else is rejected as a likely typo. */
-export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'commitModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'failFastValidators', 'language', 'validators'] as const;
+export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'commitModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'failFastValidators', 'validatorTimeoutMs', 'retentionDays', 'language', 'validators'] as const;
 
 /** Model ids accepted for runs: Claude Code aliases (opus, sonnet, haiku) or full ids. */
 export function isValidModelId(model: unknown): model is string {

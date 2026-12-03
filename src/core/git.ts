@@ -109,6 +109,23 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner, gitOpt
   const EXCL = [EXCLUDE_RALPH, ...(gitOptions.exclude ?? []).map((p) => `:(exclude)${p}`)];
   const exec = (args: string[]): Promise<GitResult> => run(args, { cwd });
 
+  /**
+   * Exclude pathspecs for `git add`. git refuses an explicit exclude of a path it already ignores
+   * ("The following paths are ignored…"), e.g. `.ralph/` in .gitignore, so those are left out: ignored
+   * paths are never added anyway. Checked once per helper.
+   */
+  let addExcl: Promise<string[]> | undefined;
+  const addExcludes = (): Promise<string[]> =>
+    (addExcl ??= (async () => {
+      const paths = ['.ralph', ...(gitOptions.exclude ?? [])];
+      const kept: string[] = [];
+      for (const p of paths) {
+        const ignored = (await run(['check-ignore', '-q', '--no-index', p], { cwd })).exitCode === 0;
+        if (!ignored) kept.push(`:(exclude)${p}`);
+      }
+      return kept;
+    })());
+
   const must = async (args: string[]): Promise<string> => {
     const res = await exec(args);
     if (res.exitCode !== 0) {
@@ -152,9 +169,14 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner, gitOpt
       await must(['config', '--local', key, value]);
     },
 
+    /** Stages every change except `.ralph/` (and the helper's extra excludes). */
+    async addAll(): Promise<void> {
+      await must(['add', '-A', '--', '.', ...(await addExcludes())]);
+    },
+
     /** Paths `git add -A` would stage (respecting .gitignore, excluding .ralph/); changes nothing. */
     async addDryRun(): Promise<string[]> {
-      const out = await must(['-c', 'core.quotePath=false', 'add', '-A', '--dry-run', '--', '.', ...EXCL]);
+      const out = await must(['-c', 'core.quotePath=false', 'add', '-A', '--dry-run', '--', '.', ...(await addExcludes())]);
       return out
         .split('\n')
         .map((l) => /^add '(.*)'\r?$/.exec(l)?.[1])
@@ -266,7 +288,7 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner, gitOpt
 
     /** Commits every change except `.ralph/` (hooks skipped: validators are the gate); returns the hash. */
     async commitAll(subject: string, body?: string): Promise<string> {
-      await must(['add', '-A', '--', '.', ...EXCL]);
+      await must(['add', '-A', '--', '.', ...(await addExcludes())]);
       const message = body === undefined ? ['-m', subject] : ['-m', subject, '-m', body];
       await must([...(await identityArgs()), 'commit', '-q', '--no-verify', '--allow-empty', ...message]);
       return (await must(['rev-parse', 'HEAD'])).trim();
@@ -285,7 +307,7 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner, gitOpt
 
     /** Stages every change except `.ralph/` (no commit). */
     async stageAll(): Promise<void> {
-      await must(['add', '-A', '--', '.', ...EXCL]);
+      await must(['add', '-A', '--', '.', ...(await addExcludes())]);
     },
 
     /** Diff of the index against `base`, excluding `.ralph/`. */
@@ -410,7 +432,7 @@ export function createGit(cwd: string, run: GitRunner = defaultGitRunner, gitOpt
 
     /** Adds every change (minus exclusions) to the last commit, keeping its message. Returns the new hash. */
     async amendAll(): Promise<string> {
-      await must(['add', '-A', '--', '.', ...EXCL]);
+      await must(['add', '-A', '--', '.', ...(await addExcludes())]);
       await must([...(await identityArgs()), 'commit', '-q', '--amend', '--no-edit', '--no-verify', '--allow-empty']);
       return (await must(['rev-parse', 'HEAD'])).trim();
     },

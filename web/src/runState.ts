@@ -150,11 +150,15 @@ export interface UseRun {
   error?: string;
   start(starter: () => Promise<{ runId: string }>): Promise<void>;
   /** Follows a run's events. `keep` keeps the current state (resuming the same run). */
-  attach(runId: string, keep?: boolean): void;
+  attach(runId: string, keep?: boolean, from?: number): void;
   stop(): Promise<void>;
   pause(now?: boolean): Promise<void>;
   /** Resumes a paused or interrupted run; keeps the earlier statuses when it is the run shown. */
   resume(runId: string): Promise<void>;
+  /** The event stream dropped and its one automatic retry failed too. */
+  lost: boolean;
+  /** Re-opens the stream from the last event seen. */
+  reconnect(): void;
 }
 
 /** Starts or attaches to a server run and folds its SSE events into RunState. */
@@ -168,6 +172,8 @@ export function useRun(
   const [running, setRunning] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [error, setError] = useState<string>();
+  const [lost, setLost] = useState(false);
+  const lastSeqRef = useRef(-1);
   const closeRef = useRef<(() => void) | undefined>(undefined);
   const finishedRef = useRef(onFinished);
   finishedRef.current = onFinished;
@@ -177,14 +183,17 @@ export function useRun(
   useEffect(() => () => closeRef.current?.(), []);
 
   const attach = useCallback(
-    (id: string, keep = false) => {
+    (id: string, keep = false, from?: number) => {
       closeRef.current?.();
       if (!keep) dispatch({ type: 'reset' });
+      if (from === undefined) lastSeqRef.current = -1;
       setRunId(id);
       setRunning(true);
       setPausing(false);
+      setLost(false);
       const info: { kind?: string; change?: string } = {};
-      closeRef.current = api.subscribe(id, (event) => {
+      const onEvent = (event: RunEvent): void => {
+        lastSeqRef.current = Math.max(lastSeqRef.current, event.seq);
         dispatch(event);
         if (event.type === 'run_started' || event.type === 'run_resumed') {
           if (event.type === 'run_started') info.kind = event.kind;
@@ -202,10 +211,15 @@ export function useRun(
           signalRunPaused();
           pausedRef.current?.();
         }
-      });
+      };
+      closeRef.current = api.subscribe(id, onEvent, { ...(from !== undefined ? { from } : {}), onLost: () => setLost(true) });
     },
     [api],
   );
+
+  const reconnect = useCallback(() => {
+    if (runId) attach(runId, true, lastSeqRef.current + 1);
+  }, [attach, runId]);
 
   const start = useCallback(
     async (starter: () => Promise<{ runId: string }>) => {
@@ -255,5 +269,5 @@ export function useRun(
     [api, attach, runId],
   );
 
-  return { ...(runId ? { runId } : {}), running, pausing, state, ...(error ? { error } : {}), start, attach, stop, pause, resume };
+  return { ...(runId ? { runId } : {}), running, pausing, state, ...(error ? { error } : {}), start, attach, stop, pause, resume, lost, reconnect };
 }

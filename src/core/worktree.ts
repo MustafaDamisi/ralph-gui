@@ -140,3 +140,34 @@ export async function removeRunWorktrees(root: string, runId: string | undefined
   }
   await createGit(root, gitRunner).worktreePrune();
 }
+
+/**
+ * Removes every worktree folder of this repo whose run is not in `keepRunIds` (a server killed
+ * mid-run leaves them behind), then prunes git's worktree list. Returns the removed folders.
+ * A linked node_modules is only unlinked, never the repo's own copy.
+ */
+export async function pruneWorktrees(root: string, options: { keepRunIds: readonly string[] }, gitRunner?: GitRunner): Promise<string[]> {
+  const base = worktreesDir(root);
+  let names: string[];
+  try {
+    names = await readdir(base);
+  } catch {
+    return [];
+  }
+  const removed: string[] = [];
+  for (const name of names) {
+    if (options.keepRunIds.some((id) => name.startsWith(`${id}-`))) continue;
+    const dir = path.join(base, name);
+    try {
+      await removeTaskWorktree(root, dir, gitRunner);
+    } catch {
+      // Not a registered worktree any more (or git is gone): unlink node_modules, then delete the folder.
+      const nm = path.join(dir, 'node_modules');
+      if (await isLink(nm)) await unlink(nm).catch(() => undefined);
+      await rm(dir, { recursive: true, force: true });
+    }
+    removed.push(dir);
+  }
+  if (removed.length > 0) await createGit(root, gitRunner).worktreePrune().catch(() => undefined);
+  return removed;
+}

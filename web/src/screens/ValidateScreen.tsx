@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import type { Api, ValidatorInfo } from '../api.js';
 import { noValidatorsMessage, type ProjectLanguage } from '../../../src/core/language-names.js';
 import { useRun } from '../runState.js';
+import { ConnectionLost } from '../components/ConnectionLost.js';
 
 interface Props {
   api: Api;
@@ -44,6 +45,7 @@ export function ValidateScreen({ api, validators, language = 'unknown', attachRu
           </span>
         </div>
         {run.error && <p className="error">{run.error}</p>}
+        <ConnectionLost run={run} />
       </div>
       <ul className="validators" aria-label="Validator results">
         {rows.map((r) => (

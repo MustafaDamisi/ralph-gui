@@ -170,6 +170,7 @@ export class ValidateRun extends BaseRun {
       now: this.deps.now,
       signal: this.signal,
       failFast: false,
+      timeoutMs: this.config.validatorTimeoutMs,
       onResult: (r) => this.emit({ type: 'validator_result', ...r }),
     });
     return { status: results.every((r) => r.passed) ? 'completed' : 'failed' };
@@ -225,6 +226,7 @@ export class ArchiveRun extends BaseRun {
       now: this.deps.now,
       signal: this.signal,
       failFast: false,
+      timeoutMs: this.config.validatorTimeoutMs,
       onResult: (r) => this.emit({ type: 'validator_result', ...r }),
     });
     if (this.stopped) return { status: 'stopped' };

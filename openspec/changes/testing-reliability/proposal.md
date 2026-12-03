@@ -37,3 +37,11 @@ No load or multi-user testing, no real-Claude E2E, no telemetry, no change to th
 - **E2E flakiness on Windows and CI.** Mitigation: wait on `/api/health`, use a per-test temp repo and port, keep Chromium only, and use one worker.
 - **Coverage thresholds failing on day one.** Mitigation: measure first (task 2.1 records current coverage); set the thresholds at or below the measured values, never above the notes' numbers.
 - **The startup prune deleting a paused run's worktree.** Mitigation: `pause-resume` deletes worktrees on pause anyway; the scan also skips any run id that has a `paused`/`interrupted` state file (a test covers it).
+
+## Implementation notes
+- **Bug found by the e2e tests:** with `.ralph/` in a repo's `.gitignore`, `git add -A -- . :(exclude).ralph` fails ("The following paths are ignored…"), so every task commit failed. `createGit` now leaves out of `git add` any exclude that git already ignores (`git check-ignore --no-index`, checked once per helper); `addAll()` is used by the initial commit too. Regression test: `tests/core/git-ignored-ralph.test.ts`.
+- The validator timeout lives in `runValidators` (each validator gets its own abort signal; Stop and the timeout both abort it, and an exec that ignores the abort is given up on after 2 s), so it works for any exec, not only `defaultExec`.
+- `/api/health` checks Claude through an injectable `claudeCheck` (default: `claude --version` once, cached), so tests never run the real CLI.
+- The startup worktree scan is exposed as `app.state.startup`; it touches git only when there is something to remove.
+- The run event stream accepts `?from=<seq>` (besides `Last-Event-ID`); the client retries once from the last seen event and otherwise reports `lost`. The terminal stream retries once too and writes a "Connection lost" line into the terminal.
+- E2E: `tests/e2e/server.ts` (started by Playwright's webServer via tsx) adds test-only POST routes for fresh repos, Claude's behaviour, commits and git output (POST because the app's static catch-all answers every GET).

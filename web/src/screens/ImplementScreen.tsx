@@ -7,6 +7,7 @@ import { ResumeBanner } from '../components/ResumeBanner.js';
 import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
 import { LogPanel } from '../components/LogPanel.js';
 import { useRun, type TaskRunStatus } from '../runState.js';
+import { ConnectionLost } from '../components/ConnectionLost.js';
 
 type DisplayStatus = TaskRunStatus | 'open' | 'waiting';
 
@@ -279,6 +280,7 @@ export function ImplementScreen({ api, change, config, attachRunId, attachKey = 
         />
       )}
       {run.error && <p className="error">{run.error}</p>}
+      <ConnectionLost run={run} />
       {!run.running && (
         <ResumeBanner
           api={api}

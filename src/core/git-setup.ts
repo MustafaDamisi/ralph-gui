@@ -1,7 +1,7 @@
 /** Turning a plain folder into a git repo with a reviewed first commit. */
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createGit, EXCLUDE_RALPH, type GitRunner } from './git.js';
+import { createGit, type GitRunner } from './git.js';
 
 export const DEFAULT_GITIGNORE_LINES = ['node_modules/', '.ralph/runs/', '.ralph/reviews/', '.env*'] as const;
 
@@ -83,7 +83,7 @@ export async function makeInitialCommit(root: string, options: InitialCommitOpti
   } else if (!preview.identity) {
     throw new GitSetupError('Git needs your name and email for the first commit.');
   }
-  await git.must(['add', '-A', '--', '.', EXCLUDE_RALPH]);
+  await git.addAll();
   await git.must(['commit', '-q', '-m', 'Initial commit']);
   return git.headCommit();
 }

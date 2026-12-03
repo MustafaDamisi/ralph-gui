@@ -74,22 +74,55 @@ export interface RunValidatorsOptions {
   signal?: AbortSignal;
   /** Stop after the first failing validator. */
   failFast?: boolean;
+  /** Kill a validator (process tree) that runs longer than this and fail it with "Timed out after …ms". */
+  timeoutMs?: number;
   onResult?: (result: ValidatorResult) => void;
+}
+
+/** How long to wait for a killed validator to report before giving up on it. */
+export const TIMEOUT_GRACE_MS = 2000;
+
+/**
+ * Runs one command with its own abort signal: Stop (the run's signal) and the timeout both abort it,
+ * which makes defaultExec kill the process tree. An exec that ignores the abort is given up on after
+ * TIMEOUT_GRACE_MS.
+ */
+async function execWithTimeout(exec: ExecFn, command: string, cwd: string, signal: AbortSignal | undefined, timeoutMs: number | undefined): Promise<ExecResult> {
+  const ctl = new AbortController();
+  const forward = (): void => ctl.abort();
+  signal?.addEventListener('abort', forward, { once: true });
+  let timedOut = false;
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  const giveUp = new Promise<ExecResult>((resolve) => {
+    ctl.signal.addEventListener('abort', () => timers.push(setTimeout(() => resolve({ exitCode: null, output: '' }), TIMEOUT_GRACE_MS)), { once: true });
+  });
+  if (timeoutMs !== undefined && timeoutMs > 0) {
+    timers.push(
+      setTimeout(() => {
+        timedOut = true;
+        ctl.abort();
+      }, timeoutMs),
+    );
+  }
+  try {
+    const run = exec(command, { cwd, signal: ctl.signal }).catch((err: unknown) => ({ exitCode: null, output: (err as Error).message }));
+    const res = await Promise.race([run, giveUp]);
+    if (!timedOut) return res;
+    return { exitCode: null, output: `${res.output}${res.output && !res.output.endsWith('\n') ? '\n' : ''}Timed out after ${timeoutMs}ms` };
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    signal?.removeEventListener('abort', forward);
+  }
 }
 
 /** Runs validators one after another (in order) and reports each result. */
 export async function runValidators(validators: Validator[], options: RunValidatorsOptions): Promise<ValidatorResult[]> {
-  const { cwd, exec = defaultExec, now = Date.now, signal, failFast = false, onResult } = options;
+  const { cwd, exec = defaultExec, now = Date.now, signal, failFast = false, timeoutMs, onResult } = options;
   const results: ValidatorResult[] = [];
   for (const v of validators) {
     if (signal?.aborted) break;
     const started = now();
-    let res: ExecResult;
-    try {
-      res = await exec(v.command, signal ? { cwd, signal } : { cwd });
-    } catch (err) {
-      res = { exitCode: null, output: (err as Error).message };
-    }
+    const res = await execWithTimeout(exec, v.command, cwd, signal, timeoutMs);
     const result: ValidatorResult = {
       id: v.id,
       command: v.command,

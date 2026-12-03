@@ -484,3 +484,41 @@ export async function deleteRun(root: string, id: string): Promise<void> {
   await rm(log, { force: true });
   await rm(path.join(runsDir(root), `${id}.state.json`), { force: true });
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Deletes the log and state file of runs that started more than `retentionDays` ago, except paused
+ * or interrupted runs (they can still be resumed). 0 keeps everything. Returns the deleted ids.
+ * Only runs when the user asks (never on a timer).
+ */
+export async function pruneRuns(root: string, retentionDays: number, now: number = Date.now()): Promise<string[]> {
+  if (retentionDays <= 0) return [];
+  let names: string[];
+  try {
+    names = (await readdir(runsDir(root))).filter((n) => n.endsWith('.jsonl'));
+  } catch {
+    return [];
+  }
+  const cutoff = now - retentionDays * DAY_MS;
+  const deleted: string[] = [];
+  for (const name of names) {
+    const id = name.slice(0, -'.jsonl'.length);
+    if (!SAFE_ID.test(id)) continue;
+    let text: string;
+    try {
+      text = await readFile(path.join(runsDir(root), name), 'utf8');
+    } catch {
+      continue;
+    }
+    const firstBreak = text.indexOf('\n');
+    const first = parseOne(firstBreak === -1 ? text : text.slice(0, firstBreak));
+    const started = first ? Date.parse(first.ts) : Number.NaN;
+    if (!Number.isFinite(started) || started >= cutoff) continue;
+    const state = await readFile(path.join(runsDir(root), `${id}.state.json`), 'utf8').catch(() => undefined);
+    if (state && /"status":\s*"(paused|interrupted)"/.test(state)) continue;
+    await deleteRun(root, id);
+    deleted.push(id);
+  }
+  return deleted;
+}

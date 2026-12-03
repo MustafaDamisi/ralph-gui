@@ -11,6 +11,7 @@ describe('Git wrapper (spy runner)', () => {
     const run: GitRunner = async (args) => {
       calls.push(args);
       if (args[0] === 'config') return { exitCode: 0, stdout: 'me@example.com\n', stderr: '' };
+      if (args[0] === 'check-ignore') return { exitCode: 1, stdout: '', stderr: '' }; // .ralph is not ignored here
       return { exitCode: 0, stdout: 'abc123\n', stderr: '' };
     };
     await createGit('/repo', run).commitTask('1.1', 'Use "quotes" & $vars', 's1');
