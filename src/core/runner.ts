@@ -462,6 +462,7 @@ export class ImplementRun extends BaseRun {
             exec: this.deps.exec,
             now: this.deps.now,
             signal: this.signal,
+            failFast: config.failFastValidators,
             onResult: (r) => this.emit({ type: 'validator_result', ...r, taskId: task.id }),
           });
           if (this.stopped) return await end('stopped');
@@ -705,7 +706,7 @@ export class ImplementRun extends BaseRun {
     if (this.totalCostUsd >= this.config.runBudgetUsd) return 'budget';
     await env.git.stageAll();
     const diff = await env.git.stagedDiff(base);
-    const prompt = buildReviewerPrompt({ change, task: { id: task.id, title: task.title, body: task.body }, specPaths, diff });
+    const prompt = buildReviewerPrompt({ change, task: { id: task.id, title: task.title, body: task.body }, specPaths, diff, ...(task.files ? { files: task.files } : {}) });
     const model = this.config.reviewerModel ?? runModel;
     const args = buildReviewerArgs(prompt, { model, maxBudgetUsd: budgetShare(this.config.runBudgetUsd - this.totalCostUsd) });
     const outcome = await this.runClaudeAttempt(args, task.id, attempt, { role: 'reviewer', cwd: env.cwd });

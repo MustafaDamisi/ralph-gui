@@ -10,6 +10,7 @@ interface Form {
   reviewer: 'off' | 'advisory' | 'blocking';
   reviewerModel: string;
   checkpointCommits: boolean;
+  failFastValidators: boolean;
   allowedTools: string;
   useDetected: boolean;
   validators: ValidatorInfo[];
@@ -27,6 +28,7 @@ function toForm(info: ConfigInfo): Form {
     reviewer: v.reviewer ?? d.reviewer ?? 'off',
     reviewerModel: v.reviewerModel ?? '',
     checkpointCommits: v.checkpointCommits ?? d.checkpointCommits,
+    failFastValidators: v.failFastValidators ?? d.failFastValidators ?? true,
     allowedTools: (v.allowedTools ?? d.allowedTools).join('\n'),
     useDetected: v.validators === undefined,
     validators: v.validators ?? info.detectedValidators,
@@ -47,6 +49,7 @@ export function changedValues(form: Form, defaults: ConfigInfo['defaults']): Con
   if (Number(form.maxAttemptsPerTask) !== defaults.maxAttemptsPerTask) out.maxAttemptsPerTask = Number(form.maxAttemptsPerTask);
   if (Number(form.runBudgetUsd) !== defaults.runBudgetUsd) out.runBudgetUsd = Number(form.runBudgetUsd);
   if (form.checkpointCommits !== defaults.checkpointCommits) out.checkpointCommits = form.checkpointCommits;
+  if (form.failFastValidators !== (defaults.failFastValidators ?? true)) out.failFastValidators = form.failFastValidators;
   if (form.isolation !== defaults.isolation) out.isolation = form.isolation;
   if (form.reviewer !== (defaults.reviewer ?? 'off')) out.reviewer = form.reviewer;
   if (form.reviewerModel.trim() !== '') out.reviewerModel = form.reviewerModel.trim();
@@ -159,6 +162,10 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
             onChange={(e) => set({ checkpointCommits: e.target.checked })}
           />
           Checkpoint commits <span className="muted">(only with isolation "none"; branch mode always commits)</span>
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={form.failFastValidators} onChange={(e) => set({ failFastValidators: e.target.checked })} />
+          Stop validators at the first failure (implement runs) <span className="muted">(Validate and Archive always run all)</span>
         </label>
         <label className="field wide">
           <span>Allowed tools</span>

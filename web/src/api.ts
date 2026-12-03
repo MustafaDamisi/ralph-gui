@@ -22,14 +22,16 @@ export interface ConfigValues {
   editor?: string;
   reviewer?: 'off' | 'advisory' | 'blocking';
   reviewerModel?: string;
+  failFastValidators?: boolean;
   validators?: ValidatorInfo[];
 }
 
 export interface ConfigInfo {
   values: ConfigValues;
   effective: WorkspaceInfo['config'] | null;
-  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer' | 'maxConflictRetries'>> & {
+  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer' | 'maxConflictRetries' | 'failFastValidators'>> & {
     maxConflictRetries?: number;
+    failFastValidators?: boolean;
     model?: string;
     editor?: string;
     reviewer?: 'off' | 'advisory' | 'blocking';

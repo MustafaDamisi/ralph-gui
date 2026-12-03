@@ -30,6 +30,8 @@ export interface RalphConfig {
   worktreeSetup: string;
   /** Parallel agents: landing conflicts a task may resolve before it ends `conflict` (separate from attempts). */
   maxConflictRetries: number;
+  /** Implement runs stop validating at the first failing validator (Validate/Archive always run all). */
+  failFastValidators: boolean;
   validators: Validator[];
 }
 
@@ -54,7 +56,7 @@ export const DEFAULT_ALLOWED_TOOLS: readonly string[] = [
 export const DEFAULT_CONFIG: Readonly<BaseConfig> = {
   allowedTools: [...DEFAULT_ALLOWED_TOOLS],
   model: undefined,
-  maxAttemptsPerTask: 5,
+  maxAttemptsPerTask: 3,
   runBudgetUsd: 5,
   checkpointCommits: false,
   isolation: 'branch',
@@ -63,6 +65,7 @@ export const DEFAULT_CONFIG: Readonly<BaseConfig> = {
   terminal: true,
   worktreeSetup: 'link',
   maxConflictRetries: 3,
+  failFastValidators: true,
 };
 
 export const VALIDATOR_SCRIPTS = ['typecheck', 'test', 'lint', 'build'] as const;
@@ -160,6 +163,10 @@ export function mergeConfig(raw: unknown, detected: Validator[]): RalphConfig {
     }
     config.worktreeSetup = raw.worktreeSetup.trim();
   }
+  if ('failFastValidators' in raw) {
+    if (typeof raw.failFastValidators !== 'boolean') throw new ConfigError('failFastValidators must be true or false');
+    config.failFastValidators = raw.failFastValidators;
+  }
   if ('terminal' in raw) {
     if (typeof raw.terminal !== 'boolean') throw new ConfigError('terminal must be true or false');
     config.terminal = raw.terminal;
@@ -218,7 +225,7 @@ export async function loadConfig(root: string): Promise<RalphConfig> {
 }
 
 /** The settings a user may write to `.ralph/config.json`. Anything else is rejected as a likely typo. */
-export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'validators'] as const;
+export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'failFastValidators', 'validators'] as const;
 
 /** Model ids accepted for runs: Claude Code aliases (opus, sonnet, haiku) or full ids. */
 export function isValidModelId(model: unknown): model is string {

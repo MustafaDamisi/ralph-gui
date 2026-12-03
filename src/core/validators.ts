@@ -64,12 +64,14 @@ export interface RunValidatorsOptions {
   exec?: ExecFn;
   now?: () => number;
   signal?: AbortSignal;
+  /** Stop after the first failing validator. */
+  failFast?: boolean;
   onResult?: (result: ValidatorResult) => void;
 }
 
 /** Runs validators one after another (in order) and reports each result. */
 export async function runValidators(validators: Validator[], options: RunValidatorsOptions): Promise<ValidatorResult[]> {
-  const { cwd, exec = defaultExec, now = Date.now, signal, onResult } = options;
+  const { cwd, exec = defaultExec, now = Date.now, signal, failFast = false, onResult } = options;
   const results: ValidatorResult[] = [];
   for (const v of validators) {
     if (signal?.aborted) break;
@@ -89,6 +91,7 @@ export async function runValidators(validators: Validator[], options: RunValidat
     };
     results.push(result);
     onResult?.(result);
+    if (failFast && !result.passed) break;
   }
   return results;
 }

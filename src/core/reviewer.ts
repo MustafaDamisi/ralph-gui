@@ -3,20 +3,54 @@
  * answers with a JSON verdict.
  */
 import { buildClaudeArgs } from './claude.js';
-import type { PromptTask } from './prompts.js';
+import { TERSE_LINE, type PromptTask } from './prompts.js';
+import { overlaps } from './scheduler.js';
 import type { ReviewFinding, ReviewVerdict } from './review.js';
 
 export const REVIEWER_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'];
-export const DIFF_LIMIT = 60_000;
+export const DIFF_LIMIT = 15_000;
 
 export interface ReviewerPromptInput {
   change: string;
   task: PromptTask;
   specPaths: string[];
   diff: string;
+  /** The task's `Files:` hints; when given, only matching diff sections are shown. */
+  files?: string[];
 }
 
-export function buildReviewerPrompt({ change, task, specPaths, diff }: ReviewerPromptInput): string {
+interface DiffSection {
+  path: string;
+  text: string;
+}
+
+/** Splits a unified git diff into per-file sections on `diff --git a/<x> b/<y>` headers. */
+export function splitDiff(diff: string): { preamble: string; sections: DiffSection[] } {
+  const re = /^diff --git a\/(.+?) b\/(.+)$/gm;
+  const starts: { index: number; path: string }[] = [];
+  for (const m of diff.matchAll(re)) starts.push({ index: m.index, path: m[2]!.trim() });
+  if (starts.length === 0) return { preamble: diff, sections: [] };
+  const sections = starts.map((s, i) => ({ path: s.path, text: diff.slice(s.index, i + 1 < starts.length ? starts[i + 1]!.index : diff.length) }));
+  return { preamble: diff.slice(0, starts[0]!.index), sections };
+}
+
+/**
+ * Keeps only the diff sections whose path overlaps one of `files`. Returns the kept diff and the
+ * paths that were left out. Without hints, or when nothing matches, the whole diff is kept.
+ */
+export function focusDiff(diff: string, files: string[] | undefined): { diff: string; omitted: string[] } {
+  if (!files || files.length === 0) return { diff, omitted: [] };
+  const { sections } = splitDiff(diff);
+  const kept = sections.filter((s) => files.some((f) => overlaps(s.path, f)));
+  if (kept.length === 0) return { diff, omitted: [] };
+  return {
+    diff: kept.map((s) => s.text).join(''),
+    omitted: sections.filter((s) => !kept.includes(s)).map((s) => s.path),
+  };
+}
+
+export function buildReviewerPrompt({ change, task, specPaths, diff: fullDiff, files }: ReviewerPromptInput): string {
+  const { diff, omitted } = focusDiff(fullDiff, files);
   const truncated = diff.length > DIFF_LIMIT;
   return [
     `You are reviewing one task of the OpenSpec change "${change}". You cannot edit files or run commands; read files if you need more context.`,
@@ -32,11 +66,13 @@ export function buildReviewerPrompt({ change, task, specPaths, diff }: ReviewerP
     '- The validators (tests, typecheck, lint, build) already passed; do not re-check style or formatting.',
     '- Use "high" for a requirement or scenario that is missing or wrong, "medium" for a real bug or a scenario without a meaningful test, "low" for minor suggestions.',
     '- Request changes only for high or medium problems.',
+    `- ${TERSE_LINE} (Your answer format below takes precedence.)`,
     '',
-    `## Diff${truncated ? ` (diff truncated to the first ${DIFF_LIMIT} characters; read the files for the rest)` : ''}`,
+    `## Diff${truncated ? ` (diff truncated to the first ${DIFF_LIMIT} characters; Read the files you need for the rest)` : ''}`,
     '```diff',
     truncated ? diff.slice(0, DIFF_LIMIT) : diff,
     '```',
+    ...(omitted.length > 0 ? ['', '## Also changed (not shown)', 'Read these files only if you need them to judge the task:', ...omitted.map((p) => `- ${p}`)] : []),
     '',
     '## Answer format',
     'End your answer with exactly one fenced JSON block in this shape:',

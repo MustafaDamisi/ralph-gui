@@ -68,6 +68,8 @@ Click the repository path in the header to switch repos without restarting: pick
 
 Tasks run in file order, one Claude process at a time. After every attempt, any checkbox Claude changed in `tasks.md` is reverted; other edits are kept.
 
+**Keeping costs down.** Claude is told to run only the single most relevant test for the files it changed; the runner runs the full validator list (typecheck, tests, lint, build) after Claude finishes. With `failFastValidators` (default on), an implement attempt stops at the first failing validator, so a broken typecheck doesn't also pay for a full test run. The Validate tab and Archive always run every validator. Prompts also ask Claude to be terse (no summaries or preamble).
+
 The run also stops when the summed cost (`total_cost_usd` from each Claude result) reaches `runBudgetUsd` (status `budget_exceeded`), or when you press **Stop**, which kills the Claude process tree (`taskkill /T /F` on Windows).
 
 ## Review and undo
@@ -120,7 +122,7 @@ Validators prove the code builds and the tests pass, not that the task does what
 | `"advisory"` | Verdict and findings are shown in the output and stored on the task in the Review tab, never blocking. |
 | `"blocking"` | `changes_requested` with a **high** or **medium** finding counts as a failed attempt: Loop mode retries with the findings in the prompt, Single pass marks the task `failed`. Low-only findings and unreadable answers never block. |
 
-The reviewer's cost counts toward `runBudgetUsd`; set `reviewerModel` (e.g. `"haiku"`) to use a cheaper model. It needs branch isolation (a git repo), because it reviews the task's diff; elsewhere it is skipped with a warning.
+The reviewer sees at most 15,000 characters of diff. When the task has `Files:` hints, only those files' sections of the diff are shown, and the other changed files are listed by name for the reviewer to `Read` if needed. The reviewer's cost counts toward `runBudgetUsd`; set `reviewerModel` (e.g. `"haiku"`) to use a cheaper model. It needs branch isolation (a git repo), because it reviews the task's diff; elsewhere it is skipped with a warning.
 
 ## Archiving a change
 
@@ -141,10 +143,11 @@ All keys are optional and merged over these defaults:
 {
   "allowedTools": ["Read", "Edit", "Write", "Glob", "Grep", "Bash(npm run *)", "Bash(npm test*)", "Bash(npx vitest *)"],
   "model": null,
-  "maxAttemptsPerTask": 5,
+  "maxAttemptsPerTask": 3,
   "runBudgetUsd": 5,
   "checkpointCommits": false,
   "isolation": "branch",
+  "failFastValidators": true,
   "validators": [{ "id": "test", "command": "npm run test" }]
 }
 ```
@@ -153,7 +156,8 @@ All keys are optional and merged over these defaults:
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `allowedTools`       | Passed to Claude as `--allowedTools`. Plan runs always use file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`), never a shell.                          |
 | `model`              | Passed as `--model` when set (e.g. `"sonnet"`).                                                                                                               |
-| `maxAttemptsPerTask` | Loop mode: attempts before a task is `blocked`.                                                                                                               |
+| `maxAttemptsPerTask` | Loop mode: attempts before a task is `blocked` (default 3).                                                                                                   |
+| `failFastValidators` | Implement runs stop running validators at the first failure (default `true`). Validate and Archive always run all of them.                                    |
 | `runBudgetUsd`       | Max USD per run. Each Claude call also gets `--max-budget-usd` set to the remaining budget.                                                                   |
 | `checkpointCommits`  | Only with `isolation: "none"`: when `true` and the repo is a git repo, `git add -A` + `git commit -m "ralph: <id> <title>"` after each passing task. (Branch mode always commits.) |
 | `editor`             | Command for **Open in… → Editor** (default `code`). Must be a plain command name such as `cursor`; no arguments or paths. |

@@ -7,7 +7,8 @@ import { tempDir, writeTree } from './helpers.js';
 describe('loadConfig', () => {
   it('Defaults without config', async () => {
     const config = await loadConfig(await tempDir());
-    expect(config.maxAttemptsPerTask).toBe(5);
+    expect(config.maxAttemptsPerTask).toBe(3);
+    expect(config.failFastValidators).toBe(true);
     expect(config.runBudgetUsd).toBe(5);
     expect(config.checkpointCommits).toBe(false);
     expect(config.model).toBeUndefined();
@@ -46,6 +47,14 @@ describe('loadConfig', () => {
     await expect(loadConfig(dir)).rejects.toThrow(/isolation/);
     await writeTree(dir, { '.ralph/config.json': '{"isolation": "none"}' });
     expect((await loadConfig(dir)).isolation).toBe('none');
+  });
+
+  it('Bad fail-fast value refused', async () => {
+    const dir = await tempDir();
+    await writeTree(dir, { '.ralph/config.json': '{"failFastValidators": "yes"}' });
+    await expect(loadConfig(dir)).rejects.toThrow(/failFastValidators/);
+    await writeTree(dir, { '.ralph/config.json': '{"failFastValidators": false}' });
+    expect((await loadConfig(dir)).failFastValidators).toBe(false);
   });
 
   it('rejects malformed values and invalid JSON', async () => {

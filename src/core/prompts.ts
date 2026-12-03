@@ -3,6 +3,13 @@ import { PLAN_PROCEDURE } from './templates/plan.js';
 
 export const FAILURE_OUTPUT_LIMIT = 4000;
 
+/** Added to every prompt to keep answers (and output tokens) short. */
+export const TERSE_LINE =
+  'Be terse. Do not explain your changes, do not write a summary, do not add preamble. Output code and test changes only, plus at most 3 lines if a decision needs explaining.';
+
+export const SINGLE_TEST_LINE =
+  'Run ONLY the single most relevant test for the files you changed. Do NOT run the full test suite, typecheck, lint, or build — the runner runs those after you finish.';
+
 export interface PromptTask {
   id: string;
   title: string;
@@ -55,13 +62,15 @@ export function buildImplementPrompt(input: ImplementPromptInput): string {
     `- Implement only task ${task.id}. Keep the change small and test-backed.`,
     '- Do NOT edit checkboxes in tasks.md. The tool ticks the task itself once the validators pass.',
     '- Add or update tests for the behavior you implement.',
+    `- ${SINGLE_TEST_LINE}`,
+    `- ${TERSE_LINE}`,
     '',
-    '## Validators',
+    '## Validators (the runner runs these after you finish)',
   );
   if (validators.length === 0) {
     parts.push('No validator commands are configured.');
   } else {
-    parts.push('These commands must all exit 0 when you are done. Run them yourself before finishing:');
+    parts.push('These commands must all exit 0 for the task to pass. Do not run them yourself:');
     for (const v of validators) parts.push(`- ${v.id}: \`${v.command}\``);
   }
   if (reviewerNote && reviewerNote.trim() !== '') {
@@ -108,11 +117,13 @@ export function buildConflictPrompt({ change, task, files, specPaths, validators
     '- Remove every conflict marker (lines starting with <<<<<<<, ======= or >>>>>>>).',
     '- Do not redo the task from scratch and do not touch unrelated code.',
     '- Do NOT edit checkboxes in tasks.md.',
+    `- ${SINGLE_TEST_LINE}`,
+    `- ${TERSE_LINE}`,
     '',
     '## Specs',
     ...specPaths.map((p) => `- ${p}`),
     '',
-    '## Validators (must pass afterwards)',
+    '## Validators (the runner runs these afterwards)',
     ...(validators.length > 0 ? validators.map((v) => `- ${v.id}: \`${v.command}\``) : ['No validator commands are configured.']),
   ].join('\n');
 }
@@ -123,7 +134,7 @@ export interface PlanPromptInput {
 }
 
 export function buildPlanPrompt({ idea, projectMd }: PlanPromptInput): string {
-  const parts = [PLAN_PROCEDURE, '', '## The idea to plan', idea.trim()];
+  const parts = [PLAN_PROCEDURE, '', TERSE_LINE, '', '## The idea to plan', idea.trim()];
   if (projectMd && projectMd.trim() !== '') {
     parts.push('', '## openspec/project.md', projectMd.trim());
   }

@@ -40,9 +40,9 @@ describe('Reviewer invocation', () => {
   });
 
   it('Long diff truncated; prompt has task, specs and format', () => {
-    const diff = `${'a'.repeat(60_000)}${'b'.repeat(40_000)}`;
+    const diff = `${'a'.repeat(15_000)}${'b'.repeat(85_000)}`;
     const prompt = buildReviewerPrompt({ change: 'demo', task, specPaths: ['openspec/changes/demo/specs/x/spec.md'], diff });
-    expect(prompt).toContain('a'.repeat(60_000));
+    expect(prompt).toContain('a'.repeat(15_000));
     expect(prompt).not.toContain('bbbbbbbbbb');
     expect(prompt).toContain('diff truncated');
     expect(prompt).toContain('1.1');
@@ -50,6 +50,25 @@ describe('Reviewer invocation', () => {
     expect(prompt).toContain('openspec/changes/demo/specs/x/spec.md');
     expect(prompt).toContain('"verdict"');
     expect(buildReviewerPrompt({ change: 'd', task, specPaths: [], diff: 'small' })).not.toContain('diff truncated');
+    expect(prompt).toContain('Be terse. Do not explain your changes');
+  });
+
+  it("Diff focused on the task's files", () => {
+    const section = (p: string, marker: string): string =>
+      `diff --git a/${p} b/${p}\nindex 1111111..2222222 100644\n--- a/${p}\n+++ b/${p}\n@@ -1 +1 @@\n-old\n+${marker}\n`;
+    const diff = section('site/styles.css', 'STYLES_HUNK') + section('site/index.html', 'INDEX_HUNK') + section('docs/notes.md', 'NOTES_HUNK');
+    const prompt = buildReviewerPrompt({ change: 'demo', task, specPaths: [], diff, files: ['site/styles.css'] });
+    expect(prompt).toContain('diff --git a/site/styles.css b/site/styles.css');
+    expect(prompt).toContain('STYLES_HUNK');
+    expect(prompt).not.toContain('INDEX_HUNK');
+    expect(prompt).not.toContain('NOTES_HUNK');
+    const also = prompt.slice(prompt.indexOf('Also changed (not shown)'));
+    expect(prompt).toContain('Also changed (not shown)');
+    expect(also).toContain('- site/index.html');
+    expect(also).toContain('- docs/notes.md');
+    // No hints, or hints that match nothing: the whole diff is kept.
+    expect(buildReviewerPrompt({ change: 'demo', task, specPaths: [], diff })).toContain('NOTES_HUNK');
+    expect(buildReviewerPrompt({ change: 'demo', task, specPaths: [], diff, files: ['src/x.ts'] })).toContain('NOTES_HUNK');
   });
 });
 

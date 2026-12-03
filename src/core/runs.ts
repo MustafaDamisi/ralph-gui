@@ -85,6 +85,7 @@ export class ValidateRun extends BaseRun {
       exec: this.deps.exec,
       now: this.deps.now,
       signal: this.signal,
+      failFast: false,
       onResult: (r) => this.emit({ type: 'validator_result', ...r }),
     });
     return { status: results.every((r) => r.passed) ? 'completed' : 'failed' };
@@ -139,6 +140,7 @@ export class ArchiveRun extends BaseRun {
       exec: this.deps.exec,
       now: this.deps.now,
       signal: this.signal,
+      failFast: false,
       onResult: (r) => this.emit({ type: 'validator_result', ...r }),
     });
     if (this.stopped) return { status: 'stopped' };
