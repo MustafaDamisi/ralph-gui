@@ -3,7 +3,7 @@
 ## Purpose
 Opening a target repository, initializing OpenSpec in it, loading its `.ralph/config.json` with safe defaults, and detecting validators.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `token-quick-wins` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `multi-language` (2026-12-03)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `token-quick-wins` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -39,10 +39,10 @@ The system MUST expose `initOpenSpec(root)` that creates `openspec/specs/`, `ope
 - **THEN** `openspec/project.md` still contains exactly "custom"
 
 ### Requirement: Repo config with safe defaults
-The system MUST load `<root>/.ralph/config.json` if present and merge it over defaults: `allowedTools` = `["Read","Edit","Write","Glob","Grep","Bash(npm run *)","Bash(npm test*)","Bash(npx vitest *)"]`, `model` = unset, `maxAttemptsPerTask` = 3, `runBudgetUsd` = 5, `checkpointCommits` = false, `isolation` = `"branch"`, `failFastValidators` = true, `validators` = auto-detected. A config whose `permissionMode` is `"bypassPermissions"` SHALL be rejected. An `isolation` value other than `"branch"` or `"none"` SHALL be rejected. A non-boolean `failFastValidators` SHALL be rejected.
+The system MUST load `<root>/.ralph/config.json` if present and merge it over defaults: `allowedTools` = the default list for the effective language (Node: `["Read","Edit","Write","Glob","Grep","Bash(npm run *)","Bash(npm test*)","Bash(npx vitest *)"]`; other languages as listed in notes 7.4; never a bare `Bash` or `Bash(*)`), `model` = unset, `maxAttemptsPerTask` = 3, `runBudgetUsd` = 5, `checkpointCommits` = false, `isolation` = `"branch"`, `failFastValidators` = true, `validators` = auto-detected. A config whose `permissionMode` is `"bypassPermissions"` SHALL be rejected. An `isolation` value other than `"branch"` or `"none"` SHALL be rejected. A non-boolean `failFastValidators` SHALL be rejected.
 
 #### Scenario: Defaults without config
-- **GIVEN** no `.ralph/config.json`
+- **GIVEN** no `.ralph/config.json` in a Node repo
 - **WHEN** config is loaded
 - **THEN** `maxAttemptsPerTask` is 3, `runBudgetUsd` is 5, `checkpointCommits` is false, `isolation` is `"branch"`, `failFastValidators` is true, and `allowedTools` contains "Edit" and "Bash(npm run *)"
 
@@ -66,8 +66,17 @@ The system MUST load `<root>/.ralph/config.json` if present and merge it over de
 - **WHEN** config is loaded
 - **THEN** it throws an error mentioning "failFastValidators"
 
+#### Scenario: Go defaults
+- **GIVEN** a repo with only `go.mod`
+- **WHEN** config is loaded
+- **THEN** `allowedTools` contains "Bash(go test *)", none of them is "Bash(npm run *)", and `configWarnings` is empty
+
 ### Requirement: Validator detection
-When `validators` is not configured, the system MUST create one validator for each of the `package.json` scripts `typecheck`, `test`, `lint`, `build` that exists, in that order, each running `npm run <name>`. With no `package.json`, the list SHALL be empty.
+When `validators` is not configured, the system MUST detect validators for the effective language (the `language` override, else the detected one):
+- Node: one validator per existing `package.json` script among `typecheck`, `test`, `lint`, `build`, in that order, run with the package manager taken from the lockfile (`pnpm run <name>`, `yarn <name>`, `bun run <name>`, else `npm run <name>`).
+- Python, Go, Rust, PHP, Java: the validators listed in the `multi-language` proposal, only where the tool's config is present.
+
+With no detected language, or nothing applicable, the list SHALL be empty. `detectValidators(root)` without a language argument SHALL keep returning the Node validators for a Node repo.
 
 #### Scenario: Detect from scripts
 - **GIVEN** `package.json` scripts `{ "build": "x", "test": "y" }`
@@ -75,8 +84,23 @@ When `validators` is not configured, the system MUST create one validator for ea
 - **THEN** the result is `[{id:"test",command:"npm run test"},{id:"build",command:"npm run build"}]`
 
 #### Scenario: No package.json
-- **WHEN** validators are detected in a dir with no `package.json`
+- **WHEN** validators are detected in a dir with no language marker
 - **THEN** the result is `[]`
+
+#### Scenario: Package manager from lockfile
+- **GIVEN** `package.json` with script `test` and, in three repos, `pnpm-lock.yaml`, `yarn.lock` and `bun.lockb`
+- **WHEN** validators are detected
+- **THEN** the test commands are `pnpm run test`, `yarn test` and `bun run test`
+
+#### Scenario: Python only what is configured
+- **GIVEN** `pyproject.toml` mentioning `[tool.pytest.ini_options]` and `[tool.ruff]` but not mypy
+- **WHEN** validators are detected
+- **THEN** the result is `test: python -m pytest -q` and `lint: ruff check .`, with no typecheck
+
+#### Scenario: Go and Rust
+- **GIVEN** a repo with `go.mod`, and another with `Cargo.toml` not mentioning clippy
+- **WHEN** validators are detected
+- **THEN** Go gives `go test ./...`, `go vet ./...` and `go build ./...`; Rust gives `cargo test` and `cargo build`
 
 ### Requirement: Recent repositories
 The system MUST keep a list of recently opened workspace roots in `<home>/recent.json`, where `<home>` is `$RALPH_GUI_HOME` if set, otherwise `~/.ralph-gui`. Each entry SHALL be `{ path, openedAt }`. Opening a root SHALL move it to the front (no duplicates, compared by resolved path, case-insensitively on win32), and the list SHALL keep at most 10 entries. Entries whose folder no longer exists SHALL be omitted when the list is read. A missing or corrupt file SHALL be treated as an empty list.
