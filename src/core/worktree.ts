@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createGit, type GitRunner } from './git.js';
 import { ralphHome } from './recent.js';
 import type { ExecFn } from './validators.js';
+import { LANGUAGE_NAMES, type ProjectLanguage } from './language.js';
 
 export class WorktreeSetupError extends Error {
   override name = 'WorktreeSetupError';
@@ -71,8 +72,28 @@ export async function createTaskWorktree(o: CreateWorktreeOptions): Promise<Task
 }
 
 /** Applies `worktreeSetup` to a fresh worktree: link node_modules, nothing, or run a setup command. */
-export async function applyWorktreeSetup(root: string, wt: TaskWorktree, setup: string, exec: ExecFn, gitRunner?: GitRunner): Promise<void> {
+/** Why `link` links nothing for a language (its dependency folder is not portable or not per-repo). */
+export function linkSkippedNote(language: ProjectLanguage): string | undefined {
+  if (language === 'node' || language === 'unknown') return undefined;
+  if (language === 'python') return 'Python worktrees do not link .venv (it holds absolute paths); set worktreeSetup to a command such as "pip install -e ." if the tests need it.';
+  return `${LANGUAGE_NAMES[language]} worktrees link nothing: its dependency caches are global, not per repository.`;
+}
+
+/**
+ * Prepares a task worktree. `link` links node_modules for Node (and unknown) repos only; for other
+ * languages it links nothing and returns the note to log. Any other string runs as a setup command.
+ */
+export async function applyWorktreeSetup(
+  root: string,
+  wt: TaskWorktree,
+  setup: string,
+  exec: ExecFn,
+  gitRunner?: GitRunner,
+  language: ProjectLanguage = 'node',
+): Promise<string | undefined> {
   if (setup === 'link') {
+    const skipped = linkSkippedNote(language);
+    if (skipped) return skipped;
     const source = path.join(root, 'node_modules');
     const target = path.join(wt.cwd, 'node_modules');
     if (existsSync(source) && !existsSync(target)) {
@@ -86,6 +107,7 @@ export async function applyWorktreeSetup(root: string, wt: TaskWorktree, setup: 
     const res = await exec(setup, { cwd: wt.cwd });
     if (res.exitCode !== 0) throw new WorktreeSetupError(`Worktree setup "${setup}" failed:\n${res.output}`);
   }
+  return undefined;
 }
 
 /** Removes a worktree. A linked node_modules is unlinked first so the repo's own copy is never touched. */

@@ -39,3 +39,10 @@ No toolchain installs, containers, multi-language runs, or languages beyond thes
 - **Wrong detection in monorepos.** Mitigation: Node first (the notes' rule), "also detected" shown, and a one-click override in Settings.
 - **"Mentions pytest" text checks are heuristics.** They only ever *add* a validator when the tool's own config is present; a missing validator shows the language-specific "No validators found…" message pointing to `validators` in config.
 - **`./gradlew` on Windows** needs `gradlew.bat`. Mitigation: on win32 use `gradlew.bat` when it exists; validators run through the shell as today.
+
+## Implementation notes
+- `src/core/language.ts` holds detection, per-language validators, default tools and the prompt line; `src/core/language-names.ts` holds the names and the "No validators found for …" message without Node imports, so the web UI uses the same text.
+- `RalphConfig` keeps the user's `language` override and adds the resolved `projectLanguage` (not a setting). `mergeConfig(raw, detected, detectedLanguage = 'unknown')` keeps its old two-argument form; unknown repos keep today's Node defaults.
+- `GET /api/config` returns `detectedValidators` and `defaults.allowedTools` for the effective language (the override when set), so Settings never writes the tool list just because the language changed. Validators are re-detected after Save, not live while the dropdown changes.
+- Java: Gradle uses `gradlew.bat` on Windows when present, `./gradlew` when present, else `gradle`. Lint is detected from a checkstyle config only (spotbugs is left for later).
+- The Validate run's log line and the Validate tab both use the language-specific message.

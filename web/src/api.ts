@@ -1,5 +1,6 @@
 import type { RunEvent, RunKind, RunMode } from '../../src/core/events.js';
 import type { ResumableRun, RunState as SavedRunState } from '../../src/core/run-state.js';
+import type { DetectedLanguage, KnownLanguage, ProjectLanguage } from '../../src/core/language-names.js';
 import type { CostTotals, RunSummary } from '../../src/core/history.js';
 import type { Overview } from '../../src/core/overview.js';
 import type { RecentEntry } from '../../src/core/recent.js';
@@ -24,13 +25,15 @@ export interface ConfigValues {
   reviewer?: 'off' | 'advisory' | 'blocking';
   reviewerModel?: string;
   failFastValidators?: boolean;
+  /** Language override; omitted means detect automatically. */
+  language?: KnownLanguage;
   validators?: ValidatorInfo[];
 }
 
 export interface ConfigInfo {
   values: ConfigValues;
   effective: WorkspaceInfo['config'] | null;
-  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer' | 'maxConflictRetries' | 'failFastValidators'>> & {
+  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer' | 'maxConflictRetries' | 'failFastValidators' | 'language'>> & {
     maxConflictRetries?: number;
     failFastValidators?: boolean;
     model?: string;
@@ -38,6 +41,8 @@ export interface ConfigInfo {
     reviewer?: 'off' | 'advisory' | 'blocking';
   };
   detectedValidators: ValidatorInfo[];
+  /** What the files at the repo root say, regardless of the override. */
+  detectedLanguage?: DetectedLanguage;
   warnings: string[];
   error?: string;
 }
@@ -72,6 +77,8 @@ export interface WorkspaceInfo {
     checkpointCommits: boolean;
     isolation: 'branch' | 'none';
     validators: ValidatorInfo[];
+    /** Effective project language. */
+    projectLanguage?: ProjectLanguage;
   };
   activeRun?: { id: string; kind: RunKind } | null;
   /** Effective isolation: `none` when configured so or when the folder is not a git repo. */

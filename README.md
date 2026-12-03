@@ -15,8 +15,24 @@ A local web app for running the **OpenSpec + Ralph** workflow (Plan → Implemen
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 20 or newer (to run Ralph GUI itself)
 - [Claude Code](https://claude.com/claude-code) installed and logged in (`claude --version` must work)
+- The repository you work on can be **Node, Python, Go, Rust, PHP or Java** (see [Supported languages](#supported-languages)); that language's own tools must be installed for its validators to run.
+
+## Supported languages
+
+Ralph GUI looks for one marker file at the repository root (no recursive search, no commands run). The first match wins; others are shown in Settings as "also detected". Override it in Settings or with `"language"` in `.ralph/config.json`, and a manual `validators` list always wins over detection.
+
+| Language | Detected by | Validators detected (only when the tool's config is present) | Default shell tools |
+| --- | --- | --- | --- |
+| Node | `package.json` | `typecheck`, `test`, `lint`, `build` scripts, run with the lockfile's package manager (`pnpm run`, `yarn`, `bun run`, else `npm run`) | `npm run *`, `npm test*`, `npx vitest *` |
+| Python | `pyproject.toml`, `requirements.txt`, `pytest.ini`, `setup.py`, `Pipfile` | `mypy .` (mypy config), `python -m pytest -q` (pytest config) else `python -m unittest`, `ruff check .` (ruff config) else `flake8 .` (flake8 config) | `python -m pytest *`, `python -m unittest *`, `ruff *`, `mypy *` |
+| Go | `go.mod` | `go test ./...`, `go vet ./...`, `go build ./...` | `go test/vet/build/fmt *` |
+| Rust | `Cargo.toml` | `cargo test`, `cargo clippy -- -D warnings` (if clippy is mentioned in `Cargo.toml` or `.cargo/config.toml`), `cargo build` | `cargo test/clippy/build/fmt *` |
+| PHP | `composer.json` | `vendor/bin/phpunit` (`phpunit.xml`) else `composer test` (a `test` script), `vendor/bin/phpstan analyse` (`phpstan.neon`) | `vendor/bin/phpunit *`, `composer *` |
+| Java | `pom.xml`, `build.gradle`, `build.gradle.kts` | Maven: `mvn test`, `mvn package -DskipTests`; Gradle: `./gradlew test`, `./gradlew build -x test` (`gradlew.bat` on Windows); checkstyle only with a `checkstyle.xml` | `mvn test *`, `./gradlew test *` |
+
+No default list ever allows unrestricted shell (`Bash` or `Bash(*)`). With parallel agents, `worktreeSetup: "link"` links `node_modules` for Node only: Python's `.venv` holds absolute paths and Go/Rust/PHP/Java caches are global, so those worktrees link nothing (the run log says so). Set `worktreeSetup` to a command such as `"pip install -e ."` if a worktree needs setup. Implement prompts name the language in one line ("Project language: Python. Use pytest, ruff check as configured.").
 
 ## Install and run
 
@@ -192,6 +208,8 @@ All keys are optional and merged over these defaults:
 }
 ```
 
+The `allowedTools` and `validators` shown are the Node defaults; other languages get their own (see **Supported languages**).
+
 | Key                  | Meaning                                                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `allowedTools`       | Passed to Claude as `--allowedTools`. Plan runs always use file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`), never a shell.                          |
@@ -206,9 +224,10 @@ All keys are optional and merged over these defaults:
 | `commitModel`        | Model for **Commit with AI** (default: Claude Code's default). |
 | `terminal`           | `false` disables the built-in Terminal tab for this repo (default `true`). |
 | `maxConflictRetries` | Parallel agents: landing conflicts a task may resolve before it ends `conflict` (0-10, default 3). Separate from `maxAttemptsPerTask`. |
-| `worktreeSetup`      | Parallel agents: `"link"` (default) links `node_modules` into each worktree, `"none"`, or a setup command such as `"npm ci"`. |
+| `worktreeSetup`      | Parallel agents: `"link"` (default) links `node_modules` into each worktree (Node repos only), `"none"`, or a setup command such as `"npm ci"` or `"pip install -e ."`. |
+| `language`           | `node`, `python`, `go`, `rust`, `php` or `java`: overrides detection (validators and default tools follow it). Omit for automatic detection. |
 | `isolation`          | `"branch"` (default): run on a `ralph/<id>` branch with per-task commits and the Review tab. `"none"`: edit the working tree in place, with no undo.                       |
-| `validators`         | Commands that must exit 0. If omitted, detected from `package.json` scripts `typecheck`, `test`, `lint`, `build` (in that order) as `npm run <name>`. |
+| `validators`         | Commands that must exit 0. If omitted, detected for the project language (see **Supported languages**); for Node, the `package.json` scripts `typecheck`, `test`, `lint`, `build` (in that order). |
 
 You can also edit these on the **Settings** screen. It only writes values that differ from the defaults, rejects unknown keys (typo protection) and invalid values with the same rules as loading, never leaves a half-written file, and warns when `allowedTools` grants unrestricted shell access (`Bash`, `Bash(*)`).
 

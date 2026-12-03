@@ -10,6 +10,7 @@ import { changeDir, listSpecFiles, readChange } from './change.js';
 import { BaseRun, type RunExtra, type RunnerDeps } from './runner.js';
 import { runValidators } from './validators.js';
 import { listChanges } from './workspace.js';
+import { noValidatorsMessage } from './language-names.js';
 
 /** File tools only: a plan run writes markdown and never gets a shell. */
 export const PLAN_ALLOWED_TOOLS: readonly string[] = ['Read', 'Write', 'Edit', 'Glob', 'Grep'];
@@ -136,7 +137,7 @@ export class ValidateRun extends BaseRun {
   protected async execute(): Promise<{ status: Exclude<RunStatus, 'running'> }> {
     this.emit({ type: 'run_started', kind: 'validate' });
     if (this.config.validators.length === 0) {
-      this.emit({ type: 'log', text: 'No validators found: add scripts to package.json or "validators" to .ralph/config.json.', stream: 'system' });
+      this.emit({ type: 'log', text: noValidatorsMessage(this.config.projectLanguage), stream: 'system' });
     }
     const results = await runValidators(this.config.validators, {
       cwd: this.root,

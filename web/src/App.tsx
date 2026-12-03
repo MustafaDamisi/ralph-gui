@@ -229,7 +229,7 @@ export function App({ api: injected }: { api?: Api }) {
               />
             </section>
             <section role="tabpanel" id="panel-Validate" aria-labelledby="tab-Validate" hidden={tab !== 'Validate'}>
-              <ValidateScreen api={api} validators={workspace.config.validators} attachRunId={attachFor('validate')} />
+              <ValidateScreen api={api} validators={workspace.config.validators} language={workspace.config.projectLanguage} attachRunId={attachFor('validate')} />
             </section>
             <section role="tabpanel" id="panel-History" aria-labelledby="tab-History" hidden={tab !== 'History'}>
               <HistoryScreen api={api} visible={tab === 'History'} />

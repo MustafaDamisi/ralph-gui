@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Api, Overview, ResumableRun } from '../api.js';
 import { ArchiveDialog } from '../components/ArchiveDialog.js';
 import { CommitDialog } from '../components/CommitDialog.js';
+import { LANGUAGE_NAMES } from '../../../src/core/language-names.js';
 import { ResumeBanner } from '../components/ResumeBanner.js';
 import { GitSetupCard } from '../components/GitSetupCard.js';
 
@@ -82,6 +83,14 @@ export function OverviewScreen({ api, visible, onOpenChange, onGoToReview, onCha
             <>
               <p className="repo-line">
                 <span className="pill">{g.branch ?? 'detached'}</span>
+                {data.language && data.language !== 'unknown' && (
+                  <>
+                    {' '}
+                    <span className="pill pill-language" title="Project language">
+                      {LANGUAGE_NAMES[data.language]}
+                    </span>
+                  </>
+                )}
                 {g.upstream && (
                   <span className="muted">
                     {' '}

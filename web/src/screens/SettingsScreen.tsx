@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Api, ConfigInfo, ConfigValues, ValidatorInfo } from '../api.js';
+import { LANGUAGE_NAMES, LANGUAGES, noValidatorsMessage, type KnownLanguage } from '../../../src/core/language-names.js';
 
 interface Form {
   model: string;
@@ -11,6 +12,8 @@ interface Form {
   reviewerModel: string;
   checkpointCommits: boolean;
   failFastValidators: boolean;
+  /** '' = Auto (detect). */
+  language: KnownLanguage | '';
   allowedTools: string;
   useDetected: boolean;
   validators: ValidatorInfo[];
@@ -29,6 +32,7 @@ function toForm(info: ConfigInfo): Form {
     reviewerModel: v.reviewerModel ?? '',
     checkpointCommits: v.checkpointCommits ?? d.checkpointCommits,
     failFastValidators: v.failFastValidators ?? d.failFastValidators ?? true,
+    language: v.language ?? '',
     allowedTools: (v.allowedTools ?? d.allowedTools).join('\n'),
     useDetected: v.validators === undefined,
     validators: v.validators ?? info.detectedValidators,
@@ -50,6 +54,7 @@ export function changedValues(form: Form, defaults: ConfigInfo['defaults']): Con
   if (Number(form.runBudgetUsd) !== defaults.runBudgetUsd) out.runBudgetUsd = Number(form.runBudgetUsd);
   if (form.checkpointCommits !== defaults.checkpointCommits) out.checkpointCommits = form.checkpointCommits;
   if (form.failFastValidators !== (defaults.failFastValidators ?? true)) out.failFastValidators = form.failFastValidators;
+  if (form.language !== '') out.language = form.language;
   if (form.isolation !== defaults.isolation) out.isolation = form.isolation;
   if (form.reviewer !== (defaults.reviewer ?? 'off')) out.reviewer = form.reviewer;
   if (form.reviewerModel.trim() !== '') out.reviewerModel = form.reviewerModel.trim();
@@ -175,13 +180,38 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
       </div>
 
       <div className="card">
+        <p className="language-line">
+          {info.detectedLanguage && info.detectedLanguage.language !== 'unknown' ? (
+            <>
+              Detected language: <strong>{LANGUAGE_NAMES[info.detectedLanguage.language]}</strong>
+              {info.detectedLanguage.marker ? ` (from ${info.detectedLanguage.marker})` : ''}
+              {info.detectedLanguage.alsoDetected.length > 0 && (
+                <span className="muted"> · also detected: {info.detectedLanguage.alsoDetected.map((l) => LANGUAGE_NAMES[l]).join(', ')}</span>
+              )}
+            </>
+          ) : (
+            <span className="muted">No language detected at the repository root.</span>
+          )}
+        </p>
+        <label className="field">
+          <span>Language</span>
+          <select aria-label="Language" value={form.language} onChange={(e) => set({ language: e.target.value as KnownLanguage | '' })}>
+            <option value="">Auto</option>
+            {LANGUAGES.map((l) => (
+              <option key={l} value={l}>
+                {LANGUAGE_NAMES[l]}
+              </option>
+            ))}
+          </select>
+          <span className="muted">Picks the validators and default allowed tools. Save to re-detect the validators below.</span>
+        </label>
         <label className="check">
           <input type="checkbox" checked={form.useDetected} onChange={(e) => set({ useDetected: e.target.checked, validators: e.target.checked ? info.detectedValidators : form.validators })} />
           Use detected validators
         </label>
         {form.useDetected ? (
           <ul className="validators-readonly">
-            {info.detectedValidators.length === 0 && <li className="muted">None detected (no typecheck/test/lint/build scripts in package.json).</li>}
+            {info.detectedValidators.length === 0 && <li className="muted">{noValidatorsMessage(info.effective?.projectLanguage ?? info.detectedLanguage?.language ?? 'unknown')}</li>}
             {info.detectedValidators.map((v) => (
               <li key={v.id}>
                 <strong>{v.id}</strong> <code>{v.command}</code>

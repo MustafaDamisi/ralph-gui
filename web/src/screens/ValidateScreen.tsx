@@ -1,14 +1,17 @@
 import { useEffect } from 'react';
 import type { Api, ValidatorInfo } from '../api.js';
+import { noValidatorsMessage, type ProjectLanguage } from '../../../src/core/language-names.js';
 import { useRun } from '../runState.js';
 
 interface Props {
   api: Api;
   validators: ValidatorInfo[];
+  /** Effective project language, for the empty-state message. */
+  language?: ProjectLanguage | undefined;
   attachRunId?: string | undefined;
 }
 
-export function ValidateScreen({ api, validators, attachRunId }: Props) {
+export function ValidateScreen({ api, validators, language = 'unknown', attachRunId }: Props) {
   const run = useRun(api);
   const { attach } = run;
 
@@ -36,7 +39,7 @@ export function ValidateScreen({ api, validators, attachRunId }: Props) {
           )}
           <span className="muted">
             {validators.length === 0
-              ? 'No validators: add typecheck/test/lint/build scripts to package.json or "validators" to .ralph/config.json.'
+              ? noValidatorsMessage(language)
               : 'Runs each command in order in the repository root.'}
           </span>
         </div>

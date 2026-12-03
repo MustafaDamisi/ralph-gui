@@ -1,4 +1,5 @@
 import type { Validator } from './config.js';
+import { languagePromptLine, type ProjectLanguage } from './language.js';
 import { PLAN_PROCEDURE } from './templates/plan.js';
 
 export const FAILURE_OUTPUT_LIMIT = 4000;
@@ -34,6 +35,8 @@ export interface ImplementPromptInput {
   reviewerNote?: string;
   /** Blocking findings from the reviewer agent on the previous attempt. */
   reviewerFindings?: string;
+  /** The project language; adds one "Project language: …" line. */
+  language?: ProjectLanguage;
 }
 
 /** Keeps the last `limit` characters, which is where test failures usually are. */
@@ -43,13 +46,15 @@ export function tail(text: string, limit = FAILURE_OUTPUT_LIMIT): string {
 }
 
 export function buildImplementPrompt(input: ImplementPromptInput): string {
-  const { change, task, specPaths, validators, previousFailure, reviewerNote, reviewerFindings } = input;
+  const { change, task, specPaths, validators, previousFailure, reviewerNote, reviewerFindings, language } = input;
   const parts: string[] = [];
   parts.push(
     `You are implementing one task of the OpenSpec change "${change}" in this repository.`,
     '',
     `## Task ${task.id}: ${task.title}`,
   );
+  const languageLine = languagePromptLine(language, validators);
+  if (languageLine) parts.push(languageLine);
   if (task.body.trim() !== '') parts.push(task.body);
   parts.push(
     '',

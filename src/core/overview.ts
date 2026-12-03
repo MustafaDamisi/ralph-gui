@@ -6,6 +6,7 @@ import { readHistory, type RunSummary } from './history.js';
 import { findPendingReview, type PendingReview } from './review.js';
 import { parseTasks } from './tasks-file.js';
 import { listChanges } from './workspace.js';
+import { detectLanguage, type ProjectLanguage } from './language.js';
 
 export interface GitOverview {
   branch?: string;
@@ -23,6 +24,8 @@ export interface Overview {
   changes: Array<{ name: string; done: number; total: number }>;
   pendingReview: PendingReview | null;
   recentRuns: RunSummary[];
+  /** The effective project language (the Settings override, else detected). */
+  language: ProjectLanguage;
 }
 
 /** A read-only snapshot of where the project stands. Never fetches, never writes. */
@@ -63,5 +66,11 @@ export async function buildOverview(root: string, options: { activeRunId?: strin
   const { pendingReview } = await findPendingReview(root, isolation, options.gitRunner);
   const { runs } = await readHistory(root, { activeRunId: options.activeRunId });
 
-  return { root, git: gitInfo, changes, pendingReview, recentRuns: runs.slice(0, 5) };
+  let language: ProjectLanguage;
+  try {
+    language = (await loadConfig(root)).projectLanguage;
+  } catch {
+    language = detectLanguage(root).language;
+  }
+  return { root, git: gitInfo, changes, pendingReview, recentRuns: runs.slice(0, 5), language };
 }

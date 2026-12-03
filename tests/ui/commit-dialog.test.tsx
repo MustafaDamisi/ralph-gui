@@ -17,6 +17,7 @@ function overview(uncommitted: number): Overview {
     changes: [],
     pendingReview: null,
     recentRuns: [],
+    language: 'node',
   };
 }
 

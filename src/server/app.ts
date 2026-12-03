@@ -6,6 +6,7 @@ import { streamSSE } from 'hono/streaming';
 import { isValidChangeName, readChange, resolveInsideChange } from '../core/change.js';
 import { ConfigError, isValidModelId, configPath, configWarnings, DEFAULT_CONFIG, detectValidators, loadConfig, writeConfig, type RalphConfig } from '../core/config.js';
 import { readHistory, readRunLog, RunNotFoundError } from '../core/history.js';
+import { defaultAllowedTools, detectLanguage } from '../core/language.js';
 import { buildOverview } from '../core/overview.js';
 import { listSpecs, readSpec, SpecNotFoundError } from '../core/spec-index.js';
 import type { Run, RunEvent } from '../core/events.js';
@@ -489,13 +490,19 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     } catch {
       values = {};
     }
-    const detectedValidators = await detectValidators(root);
+    const detectedLanguage = detectLanguage(root);
+    let effective;
     try {
-      const effective = await loadConfig(root);
-      return { values, effective, defaults: DEFAULT_CONFIG, detectedValidators, warnings: configWarnings(effective) };
+      effective = await loadConfig(root);
     } catch (err) {
-      return { values, effective: null, defaults: DEFAULT_CONFIG, detectedValidators, warnings: [], error: (err as Error).message };
+      const detectedValidators = await detectValidators(root, detectedLanguage.language);
+      const defaults = { ...DEFAULT_CONFIG, allowedTools: defaultAllowedTools(detectedLanguage.language), projectLanguage: detectedLanguage.language };
+      return { values, effective: null, defaults, detectedValidators, detectedLanguage, warnings: [], error: (err as Error).message };
     }
+    // Validators and default tools follow the effective language (the override when set).
+    const detectedValidators = await detectValidators(root, effective.projectLanguage);
+    const defaults = { ...DEFAULT_CONFIG, allowedTools: defaultAllowedTools(effective.projectLanguage), projectLanguage: effective.projectLanguage };
+    return { values, effective, defaults, detectedValidators, detectedLanguage, warnings: configWarnings(effective) };
   }
 
   app.get('/api/config', async (c) => c.json(await configBody()));

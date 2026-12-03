@@ -1,5 +1,15 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import {
+  defaultAllowedTools,
+  detectLanguage,
+  detectLanguageValidators,
+  isKnownLanguage,
+  LANGUAGES,
+  nodeRunPrefix,
+  type KnownLanguage,
+  type ProjectLanguage,
+} from './language.js';
 
 export interface Validator {
   id: string;
@@ -32,6 +42,10 @@ export interface RalphConfig {
   worktreeSetup: string;
   /** Parallel agents: landing conflicts a task may resolve before it ends `conflict` (separate from attempts). */
   maxConflictRetries: number;
+  /** Language override from `.ralph/config.json`; unset means detected on every load. */
+  language?: KnownLanguage;
+  /** The effective language (the override, else the detected one). Not a setting. */
+  projectLanguage: ProjectLanguage;
   /** Implement runs stop validating at the first failing validator (Validate/Archive always run all). */
   failFastValidators: boolean;
   validators: Validator[];
@@ -44,16 +58,8 @@ export const ISOLATION_MODES: readonly Isolation[] = ['branch', 'none'];
 
 export type BaseConfig = Omit<RalphConfig, 'validators'>;
 
-export const DEFAULT_ALLOWED_TOOLS: readonly string[] = [
-  'Read',
-  'Edit',
-  'Write',
-  'Glob',
-  'Grep',
-  'Bash(npm run *)',
-  'Bash(npm test*)',
-  'Bash(npx vitest *)',
-];
+/** The Node (and unknown-repo) default; other languages use defaultAllowedTools(language). */
+export const DEFAULT_ALLOWED_TOOLS: readonly string[] = defaultAllowedTools('node');
 
 export const DEFAULT_CONFIG: Readonly<BaseConfig> = {
   allowedTools: [...DEFAULT_ALLOWED_TOOLS],
@@ -67,6 +73,7 @@ export const DEFAULT_CONFIG: Readonly<BaseConfig> = {
   terminal: true,
   worktreeSetup: 'link',
   maxConflictRetries: 3,
+  projectLanguage: 'unknown',
   failFastValidators: true,
 };
 
@@ -112,8 +119,13 @@ function isPositiveNumber(value: unknown): value is number {
  * Validates a parsed `.ralph/config.json` and shallow-merges it over the defaults.
  * Unknown keys are ignored. Throws a ConfigError for anything unsafe or malformed.
  */
-export function mergeConfig(raw: unknown, detected: Validator[]): RalphConfig {
+export function mergeConfig(raw: unknown, detected: Validator[], detectedLanguage: ProjectLanguage = 'unknown'): RalphConfig {
   if (!isRecord(raw)) throw new ConfigError('.ralph/config.json must contain a JSON object');
+  if ('language' in raw && raw.language !== undefined && raw.language !== null && !isKnownLanguage(raw.language)) {
+    throw new ConfigError(`language must be one of ${LANGUAGES.join(', ')} (got ${JSON.stringify(raw.language)})`);
+  }
+  const override = isKnownLanguage(raw.language) ? raw.language : undefined;
+  const projectLanguage: ProjectLanguage = override ?? detectedLanguage;
 
   if ('permissionMode' in raw && raw.permissionMode !== 'acceptEdits') {
     if (raw.permissionMode === 'bypassPermissions') {
@@ -122,7 +134,8 @@ export function mergeConfig(raw: unknown, detected: Validator[]): RalphConfig {
     throw new ConfigError(`permissionMode ${JSON.stringify(raw.permissionMode)} is not supported; only "acceptEdits" is allowed`);
   }
 
-  const config: RalphConfig = { ...DEFAULT_CONFIG, allowedTools: [...DEFAULT_CONFIG.allowedTools], validators: detected };
+  const config: RalphConfig = { ...DEFAULT_CONFIG, allowedTools: defaultAllowedTools(projectLanguage), projectLanguage, validators: detected };
+  if (override) config.language = override;
 
   if ('allowedTools' in raw) {
     if (!isStringArray(raw.allowedTools)) throw new ConfigError('allowedTools must be an array of strings');
@@ -199,8 +212,13 @@ export function mergeConfig(raw: unknown, detected: Validator[]): RalphConfig {
   return config;
 }
 
-/** One validator per known `package.json` script, in the order typecheck, test, lint, build. */
-export async function detectValidators(root: string): Promise<Validator[]> {
+/**
+ * Validators for the language (detected when not given). Node: one per known `package.json` script,
+ * in the order typecheck, test, lint, build, run with the lockfile's package manager.
+ */
+export async function detectValidators(root: string, language?: ProjectLanguage): Promise<Validator[]> {
+  const lang = language ?? detectLanguage(root).language;
+  if (lang !== 'node') return detectLanguageValidators(root, lang);
   const text = await readIfExists(path.join(root, 'package.json'));
   if (text === undefined) return [];
   let pkg: unknown;
@@ -210,28 +228,32 @@ export async function detectValidators(root: string): Promise<Validator[]> {
     return [];
   }
   const scripts = isRecord(pkg) && isRecord(pkg.scripts) ? pkg.scripts : {};
+  const prefix = nodeRunPrefix(root);
   return VALIDATOR_SCRIPTS.filter((name) => typeof scripts[name] === 'string').map((name) => ({
     id: name,
-    command: `npm run ${name}`,
+    command: `${prefix} ${name}`,
   }));
 }
 
 /** Loads `<root>/.ralph/config.json` (if present) merged over the defaults. */
 export async function loadConfig(root: string): Promise<RalphConfig> {
-  const detected = await detectValidators(root);
   const text = await readIfExists(configPath(root));
-  if (text === undefined) return mergeConfig({}, detected);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch (err) {
-    throw new ConfigError(`.ralph/config.json is not valid JSON: ${(err as Error).message}`);
+  let raw: unknown = {};
+  if (text !== undefined) {
+    try {
+      raw = JSON.parse(text);
+    } catch (err) {
+      throw new ConfigError(`.ralph/config.json is not valid JSON: ${(err as Error).message}`);
+    }
   }
-  return mergeConfig(raw, detected);
+  // The override decides which validators and tools are detected; an invalid one is rejected by mergeConfig.
+  const override = isRecord(raw) && isKnownLanguage(raw.language) ? raw.language : undefined;
+  const language = override ?? detectLanguage(root).language;
+  return mergeConfig(raw, await detectValidators(root, language), language);
 }
 
 /** The settings a user may write to `.ralph/config.json`. Anything else is rejected as a likely typo. */
-export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'commitModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'failFastValidators', 'validators'] as const;
+export const CONFIG_KEYS = ['allowedTools', 'model', 'maxAttemptsPerTask', 'runBudgetUsd', 'checkpointCommits', 'isolation', 'editor', 'reviewer', 'reviewerModel', 'commitModel', 'terminal', 'worktreeSetup', 'maxConflictRetries', 'failFastValidators', 'language', 'validators'] as const;
 
 /** Model ids accepted for runs: Claude Code aliases (opus, sonnet, haiku) or full ids. */
 export function isValidModelId(model: unknown): model is string {

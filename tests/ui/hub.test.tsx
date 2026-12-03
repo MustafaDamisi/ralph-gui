@@ -27,6 +27,7 @@ const OVERVIEW: Overview = {
   changes: [{ name: 'demo', done: 1, total: 3 }],
   pendingReview: { id: 's1', branch: 'ralph/s1', baseBranch: 'main' },
   recentRuns: [],
+  language: 'node',
 };
 
 describe('Repo switcher', () => {

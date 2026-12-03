@@ -114,7 +114,7 @@ describe('Pause and resume controls', () => {
 });
 
 describe('Overview banner', () => {
-  const OVERVIEW: Overview = { root: '/repos/demo', git: null, changes: [], pendingReview: null, recentRuns: [] };
+  const OVERVIEW: Overview = { root: '/repos/demo', git: null, changes: [], pendingReview: null, recentRuns: [], language: 'unknown' };
 
   it('Interrupted banner', async () => {
     const onResumed = vi.fn();

@@ -456,7 +456,8 @@ export class ImplementRun extends BaseRun {
       return { head: at, wt: created };
     });
     // The (possibly slow) setup runs outside the lock, in the worktree only.
-    await applyWorktreeSetup(this.root, wt, this.config.worktreeSetup, this.deps.exec, this.deps.git);
+    const setupNote = await applyWorktreeSetup(this.root, wt, this.config.worktreeSetup, this.deps.exec, this.deps.git, this.config.projectLanguage);
+    if (setupNote) this.emit({ type: 'log', text: setupNote, stream: 'system', taskId: task.id });
     this.emit({ type: 'log', text: `Agent for ${task.id} works in ${wt.dir} (at ${head.slice(0, 8)}).`, stream: 'system', taskId: task.id });
     const wtGit = createGit(wt.cwd, this.deps.git, { exclude: wt.exclude });
     return {
@@ -548,6 +549,7 @@ export class ImplementRun extends BaseRun {
               ...(previousFailure ? { previousFailure } : {}),
               ...(reviewerNote ? { reviewerNote } : {}),
               ...(reviewerFindings ? { reviewerFindings } : {}),
+              language: config.projectLanguage,
             });
         const cleanReapply = resolution !== undefined && resolution.files.length === 0;
         const args = buildClaudeArgs(prompt, { allowedTools: config.allowedTools, ...(model ? { model } : {}) }, budgetShare(config.runBudgetUsd - this.totalCostUsd));
