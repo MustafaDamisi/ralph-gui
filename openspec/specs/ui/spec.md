@@ -3,7 +3,7 @@
 ## Purpose
 The browser UI: app shell plus the Plan, Implement and Validate screens.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `workflow-ux` (2026-12-03)._ _Updated by `history-cost` (2026-12-03)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `pause-resume` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-built-in-terminal` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `testing-reliability` (2026-12-03)._ _Updated by `workflow-ux` (2026-12-03)._ _Updated by `history-cost` (2026-12-03)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `pause-resume` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-built-in-terminal` (2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -333,3 +333,15 @@ After a successful plan run, Plan MUST show a summary of the new change (the fir
 - **GIVEN** a mocked archive preview returning "api: ADDED Pause and resume endpoints"
 - **WHEN** the Archive dialog opens
 - **THEN** that line is shown above the Archive button
+
+### Requirement: Truncation and reconnect
+When a diff or log response has `truncated: true`, the UI MUST show "Output truncated — download the full log" with a link to `fullUrl`. When a run or terminal EventSource errors, the client SHALL reconnect once from the last seen `seq`/`from`. If that also fails, it SHALL show "Connection lost" with a "Reconnect" button. Settings SHALL offer "Prune orphan worktrees" and "Prune old runs" buttons that show what was removed.
+
+#### Scenario: One automatic retry
+- **GIVEN** a run stream whose first EventSource errors after event seq 4
+- **WHEN** the error fires
+- **THEN** a second EventSource is created whose URL or `Last-Event-ID` resumes after seq 4, and no "Connection lost" is shown
+
+#### Scenario: Give up after one retry
+- **WHEN** the second EventSource also errors
+- **THEN** "Connection lost" and a "Reconnect" button are shown
