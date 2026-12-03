@@ -240,6 +240,7 @@ export abstract class BaseRun implements Run {
       }
       this.totalCostUsd += outcome.costUsd;
       if (reviewer) return outcome; // reported through review_result instead
+      const model = modelOfArgs(args);
       this.emit({
         type: 'attempt_finished',
         ...(taskId ? { taskId } : {}),
@@ -248,6 +249,8 @@ export abstract class BaseRun implements Run {
         totalCostUsd: round(this.totalCostUsd),
         exitCode: outcome.exitCode,
         isError: outcome.isError,
+        ...(model ? { model } : {}),
+        ...outcome.usage,
       });
       return outcome;
     } finally {
@@ -258,6 +261,12 @@ export abstract class BaseRun implements Run {
 
 function round(n: number): number {
   return Math.round(n * 1e6) / 1e6;
+}
+
+/** The value of `--model` in Claude args, if any. */
+export function modelOfArgs(args: readonly string[]): string | undefined {
+  const i = args.indexOf('--model');
+  return i >= 0 ? args[i + 1] : undefined;
 }
 
 /** Implement run: the single-pass / loop state machine over tasks in `tasks.md`. */
@@ -888,6 +897,8 @@ export class ImplementRun extends BaseRun {
       findings: verdict.findings,
       costUsd: round(outcome.costUsd),
       totalCostUsd: round(this.totalCostUsd),
+      ...(model ? { model } : {}),
+      ...outcome.usage,
     });
     return verdict;
   }

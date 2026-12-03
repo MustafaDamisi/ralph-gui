@@ -105,6 +105,8 @@ describe('History screen', () => {
           durationMs: 150000,
           totalCostUsd: 1.25,
           tasks: { done: 1, failed: 0, blocked: 1, stopped: 0 },
+          tasksBreakdown: [],
+          validatorFailures: 0,
         },
       ],
       totals: { today: 0, last7Days: 1.25, allTime: 1.25 },

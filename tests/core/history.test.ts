@@ -38,6 +38,11 @@ describe('Run summaries', () => {
         durationMs: 150000,
         totalCostUsd: 1.25,
         tasks: { done: 1, failed: 0, blocked: 1, stopped: 0 },
+        tasksBreakdown: [
+          { taskId: '1.1', title: '', status: 'done', attempts: 1, costUsd: 0 },
+          { taskId: '1.2', title: '', status: 'blocked', attempts: 5, costUsd: 0 },
+        ],
+        validatorFailures: 0,
       },
     ]);
   });

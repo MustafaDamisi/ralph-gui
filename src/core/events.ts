@@ -8,6 +8,14 @@ export type RunStatus = 'running' | 'completed' | 'failed' | 'blocked' | 'budget
 /** Statuses a run_finished event can carry (a paused run emits run_paused instead). */
 export type FinishedStatus = Exclude<RunStatus, 'running' | 'paused' | 'interrupted'>;
 
+/** Token counts of one Claude call; each present only when the CLI reported it. */
+export interface TokenFields {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+}
+
 interface Base {
   runId: string;
   /** Sequence number within the run, starting at 0 (also used as the SSE id). */
@@ -34,8 +42,18 @@ export type RunEventBody =
   | { type: 'task_started'; taskId: string; title: string }
   | { type: 'attempt_started'; taskId?: string; attempt: number }
   | { type: 'log'; text: string; stream?: 'stdout' | 'stderr' | 'system'; taskId?: string }
-  | { type: 'attempt_finished'; taskId?: string; attempt: number; costUsd: number; totalCostUsd: number; exitCode: number | null; isError: boolean }
-  | {
+  | ({
+      type: 'attempt_finished';
+      taskId?: string;
+      attempt: number;
+      costUsd: number;
+      totalCostUsd: number;
+      exitCode: number | null;
+      isError: boolean;
+      /** The `--model` this call used; absent means Claude Code's default. */
+      model?: string;
+    } & TokenFields)
+  | ({
       type: 'review_result';
       taskId: string;
       attempt: number;
@@ -44,7 +62,8 @@ export type RunEventBody =
       findings: Array<{ severity: 'high' | 'medium' | 'low'; file?: string; line?: number; message: string }>;
       costUsd: number;
       totalCostUsd: number;
-    }
+      model?: string;
+    } & TokenFields)
   | { type: 'validator_result'; id: string; command: string; passed: boolean; output: string; durationMs: number; taskId?: string }
   | { type: 'task_finished'; taskId: string; status: Exclude<TaskStatus, 'running'>; attempts: number; commit?: string; conflicts?: number }
   | { type: 'task_waiting'; taskId: string; reason: string }

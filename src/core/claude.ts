@@ -34,9 +34,36 @@ export function buildClaudeArgs(prompt: string, options: ClaudeArgsOptions, maxB
 // Events
 // ---------------------------------------------------------------------------
 
+/** Token counts from a result line's `usage`; a field is present only when the CLI sent it. */
+export interface TokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+}
+
+const USAGE_FIELDS: ReadonlyArray<readonly [string, keyof TokenUsage]> = [
+  ['input_tokens', 'inputTokens'],
+  ['output_tokens', 'outputTokens'],
+  ['cache_read_input_tokens', 'cacheReadInputTokens'],
+  ['cache_creation_input_tokens', 'cacheCreationInputTokens'],
+];
+
+/** Reads the numeric `usage.*` fields; undefined when none arrived. Never writes a missing field as 0. */
+export function parseUsage(usage: unknown): TokenUsage | undefined {
+  if (typeof usage !== 'object' || usage === null || Array.isArray(usage)) return undefined;
+  const u = usage as Record<string, unknown>;
+  const out: TokenUsage = {};
+  for (const [from, to] of USAGE_FIELDS) {
+    const v = u[from];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[to] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export type ClaudeEvent =
   | { type: 'log'; text: string; stream: 'stdout' | 'stderr' }
-  | { type: 'result'; costUsd: number; isError: boolean; text?: string };
+  | { type: 'result'; costUsd: number; isError: boolean; text?: string; usage?: TokenUsage };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -86,6 +113,8 @@ export function parseStreamLine(line: string): ClaudeEvent[] {
       const cost = typeof msg.total_cost_usd === 'number' && Number.isFinite(msg.total_cost_usd) ? msg.total_cost_usd : 0;
       const event: ClaudeEvent = { type: 'result', costUsd: cost, isError: msg.is_error === true };
       if (typeof msg.result === 'string') event.text = msg.result;
+      const usage = parseUsage(msg.usage);
+      if (usage) event.usage = usage;
       return [event];
     }
     case 'system': {
@@ -127,6 +156,8 @@ export interface ClaudeResult {
   isError: boolean;
   /** The final `result` text of the stream, when Claude printed one. */
   text?: string;
+  /** Token counts, when the result line had them. */
+  usage?: TokenUsage;
 }
 
 export interface ClaudeHandle {
@@ -148,6 +179,7 @@ export function startClaude({ args, cwd, spawn = defaultSpawn, onEvent }: RunCla
   let costUsd = 0;
   let sawResultError = false;
   let resultText: string | undefined;
+  let usage: TokenUsage | undefined;
 
   const done = new Promise<ClaudeResult>((resolve, reject) => {
     let exitCode: number | null = null;
@@ -158,7 +190,7 @@ export function startClaude({ args, cwd, spawn = defaultSpawn, onEvent }: RunCla
     const maybeFinish = (): void => {
       if (settled || !exited || pending > 0) return;
       settled = true;
-      resolve({ exitCode, costUsd, isError: sawResultError || exitCode !== 0, ...(resultText !== undefined ? { text: resultText } : {}) });
+      resolve({ exitCode, costUsd, isError: sawResultError || exitCode !== 0, ...(resultText !== undefined ? { text: resultText } : {}), ...(usage ? { usage } : {}) });
     };
 
     const pipe = (stream: Readable | null, kind: 'stdout' | 'stderr'): void => {
@@ -175,6 +207,7 @@ export function startClaude({ args, cwd, spawn = defaultSpawn, onEvent }: RunCla
             costUsd = ev.costUsd;
             sawResultError = ev.isError;
             if (ev.text !== undefined) resultText = ev.text;
+            if (ev.usage) usage = ev.usage;
           }
           onEvent(ev);
         }

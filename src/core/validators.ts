@@ -25,6 +25,8 @@ export interface ValidatorResult {
 }
 
 const OUTPUT_LIMIT = 200_000;
+/** First line of validator output that was cut to its last OUTPUT_LIMIT characters. */
+export const OUTPUT_TRUNCATED = '…(output truncated)';
 
 export const defaultExec: ExecFn = (command, { cwd, signal }) =>
   new Promise<ExecResult>((resolve) => {
@@ -41,9 +43,13 @@ export const defaultExec: ExecFn = (command, { cwd, signal }) =>
       env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', CI: process.env.CI ?? '1' },
     });
     let output = '';
+    let cut = false;
     const append = (chunk: Buffer): void => {
       output += chunk.toString('utf8');
-      if (output.length > OUTPUT_LIMIT * 2) output = output.slice(output.length - OUTPUT_LIMIT);
+      if (output.length > OUTPUT_LIMIT * 2) {
+        output = output.slice(output.length - OUTPUT_LIMIT);
+        cut = true;
+      }
     };
     child.stdout.on('data', append);
     child.stderr.on('data', append);
@@ -55,7 +61,9 @@ export const defaultExec: ExecFn = (command, { cwd, signal }) =>
     });
     child.on('close', (code) => {
       signal?.removeEventListener('abort', onAbort);
-      resolve({ exitCode: code, output: output.length > OUTPUT_LIMIT ? output.slice(output.length - OUTPUT_LIMIT) : output });
+      const tail = output.length > OUTPUT_LIMIT ? output.slice(output.length - OUTPUT_LIMIT) : output;
+      resolve({ exitCode: code, output: cut || output.length > OUTPUT_LIMIT ? `${OUTPUT_TRUNCATED}
+${tail}` : tail });
     });
   });
 

@@ -5,7 +5,19 @@ import { Hono, type Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { isValidChangeName, readChange, resolveInsideChange } from '../core/change.js';
 import { ConfigError, isValidModelId, configPath, configWarnings, DEFAULT_CONFIG, detectValidators, loadConfig, writeConfig, type RalphConfig } from '../core/config.js';
-import { readHistory, readRunLog, RunNotFoundError } from '../core/history.js';
+import {
+  deleteRun,
+  exportHistory,
+  historyCsv,
+  historyStats,
+  MAX_PAGE,
+  queryHistory,
+  readRunLog,
+  RunNotFoundError,
+  SORT_FIELDS,
+  type HistoryFilters,
+  type SortField,
+} from '../core/history.js';
 import { defaultAllowedTools, detectLanguage } from '../core/language.js';
 import { buildOverview } from '../core/overview.js';
 import { listSpecs, readSpec, SpecNotFoundError } from '../core/spec-index.js';
@@ -41,6 +53,39 @@ import { streamRunEvents } from './sse.js';
 export const DEFAULT_PORT = 4317;
 const MAX_KEPT_RUNS = 20;
 const COMMIT_PREVIEW_TIMEOUT_MS = 60_000;
+const RUN_KINDS = ['implement', 'plan', 'validate', 'archive', 'commit-message'];
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** History filters from query parameters, or the reason they are invalid (400). */
+export function parseHistoryFilters(q: (name: string) => string | undefined): HistoryFilters | string {
+  const f: HistoryFilters = {};
+  for (const key of ['change', 'kind', 'status', 'model', 'q'] as const) {
+    const v = q(key)?.trim();
+    if (v) f[key] = v;
+  }
+  if (f.kind && !RUN_KINDS.includes(f.kind)) return `kind must be one of ${RUN_KINDS.join(', ')}`;
+  for (const key of ['from', 'to'] as const) {
+    const v = q(key)?.trim();
+    if (!v) continue;
+    if (!DATE.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00`))) return `${key} must be a date like 2026-12-01`;
+    f[key] = v;
+  }
+  const sort = q('sort')?.trim();
+  if (sort) {
+    const [field, dir = 'desc'] = sort.split(':');
+    if (!(SORT_FIELDS as readonly string[]).includes(field ?? '') || (dir !== 'asc' && dir !== 'desc')) return `sort must be ${SORT_FIELDS.join('|')} with :asc or :desc`;
+    f.sort = { field: field as SortField, dir };
+  }
+  for (const key of ['limit', 'offset'] as const) {
+    const v = q(key)?.trim();
+    if (!v) continue;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < (key === 'limit' ? 1 : 0)) return `${key} must be a ${key === 'limit' ? 'positive' : 'non-negative'} integer`;
+    if (key === 'limit' && n > MAX_PAGE) return `limit must be at most ${MAX_PAGE}`;
+    f[key] = n;
+  }
+  return f;
+}
 
 /** Resolves with the run's last event (run_finished), or rejects after `ms`. */
 function waitForEnd(run: Run, ms: number): Promise<Extract<RunEvent, { type: 'run_finished' }>> {
@@ -459,7 +504,44 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
 
   app.get('/api/overview', async (c) => c.json(await buildOverview(root, { activeRunId: activeRun?.id, ...(options.deps?.git ? { gitRunner: options.deps.git } : {}) })));
 
-  app.get('/api/history', async (c) => c.json(await readHistory(root, { activeRunId: activeRun?.id, now: nowDate() })));
+  app.get('/api/history', async (c) => {
+    const filters = parseHistoryFilters((k) => c.req.query(k));
+    if (typeof filters === 'string') return c.json({ error: filters }, 400);
+    return c.json(await queryHistory(root, filters, { activeRunId: activeRun?.id, now: nowDate() }));
+  });
+
+  app.get('/api/history/stats', async (c) => {
+    const filters = parseHistoryFilters((k) => c.req.query(k));
+    if (typeof filters === 'string') return c.json({ error: filters }, 400);
+    return c.json(await historyStats(root, filters, { activeRunId: activeRun?.id }));
+  });
+
+  app.get('/api/history/export', async (c) => {
+    const format = c.req.query('format') ?? 'csv';
+    if (format !== 'csv' && format !== 'json') return c.json({ error: 'format must be csv or json' }, 400);
+    const filters = parseHistoryFilters((k) => c.req.query(k));
+    if (typeof filters === 'string') return c.json({ error: filters }, 400);
+    const runs = await exportHistory(root, filters, { activeRunId: activeRun?.id });
+    const stamp = nowDate().toISOString().slice(0, 10);
+    const body = format === 'csv' ? historyCsv(runs) : `${JSON.stringify(runs, null, 2)}\n`;
+    return c.body(body, 200, {
+      'Content-Type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="ralph-history-${stamp}.${format}"`,
+    });
+  });
+
+  app.delete('/api/runs/:id', async (c) => {
+    const id = c.req.param('id');
+    if (activeRun?.id === id) return c.json({ error: 'This run is still active; stop it first.' }, 409);
+    try {
+      await deleteRun(root, id);
+    } catch (err) {
+      if (err instanceof RunNotFoundError) return c.json({ error: err.message }, 404);
+      throw err;
+    }
+    runs.delete(id);
+    return c.json({ ok: true });
+  });
 
   app.get('/api/runs/:id/log', async (c) => {
     try {

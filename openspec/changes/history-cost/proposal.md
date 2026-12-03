@@ -33,3 +33,11 @@ No chart library, analytics or telemetry; no forecasting beyond a simple "at thi
 ## Risks
 - **Token field names differ between CLI versions.** Mitigation: parse defensively, store only what arrives, and verify manually against the installed CLI.
 - **Performance with hundreds of logs.** Mitigation: the first/last-line pass, plus a test with 200 generated runs that must answer within 1 s.
+
+## Implementation notes
+- Token fields on events are `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` (from `usage.input_tokens` etc.); `attempt_finished` and `review_result` also carry the `model` taken from the call's `--model` argument.
+- `GET /api/history` also returns `matchCostUsd` (the summed cost of every matching run), used for the "This change" total. The today / 7 days / all time totals always cover all runs.
+- The cheap pass reads every log (in parallel) but parses only its first and last line; logs that don't end with `run_finished` / `run_paused` / `run_interrupted` (an active or cut-off run) are summarized fully. Full summaries are built for the returned page, for `q` matches on task titles, for stats and for export.
+- `defaultExec` now starts cut validator output with `…(output truncated)`; the run detail shows "Output truncated" for it (and for the older `...(truncated)` prompt marker).
+- `readHistory` (used by Overview) is unchanged apart from the new summary fields.
+- The fixture is `tests/fixtures/history-run.jsonl` (3 tasks, sonnet for the implementer and haiku for the reviewer, one truncated validator output).

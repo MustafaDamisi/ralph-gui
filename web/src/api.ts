@@ -11,6 +11,43 @@ export type { CostTotals, Overview, RecentEntry, RunSummary, SpecDetails, SpecSu
 export interface HistoryInfo {
   runs: RunSummary[];
   totals: CostTotals;
+  /** Matching runs before pagination (older servers may omit it). */
+  totalCount?: number;
+  /** Summed cost of every matching run. */
+  matchCostUsd?: number;
+}
+
+/** History filters, sort ("cost:desc") and page, sent as query parameters; empty values are left out. */
+export interface HistoryQuery {
+  q?: string;
+  change?: string;
+  kind?: string;
+  status?: string;
+  model?: string;
+  from?: string;
+  to?: string;
+  sort?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface HistoryStatsInfo {
+  totalRuns: number;
+  successRate: number | null;
+  avgCostPerTask: number | null;
+  avgDurationMs: number | null;
+  totalCostUsd: number;
+  byModel: Record<string, { runs: number; costUsd: number }>;
+  byChange: Record<string, { runs: number; costUsd: number }>;
+  byStatus: Record<string, number>;
+}
+
+/** `?a=1&b=2` for the non-empty values, or '' when there are none. */
+export function historyQueryString(query: HistoryQuery = {}): string {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '') params.set(k, String(v));
+  const s = params.toString();
+  return s ? `?${s}` : '';
 }
 
 export interface ConfigValues {
@@ -203,7 +240,12 @@ export interface Api {
   getRecent(): Promise<RecentEntry[]>;
   openWorkspace(path: string): Promise<WorkspaceInfo>;
   getOverview(): Promise<Overview>;
-  getHistory(): Promise<HistoryInfo>;
+  getHistory(query?: HistoryQuery): Promise<HistoryInfo>;
+  getHistoryStats(query?: HistoryQuery): Promise<HistoryStatsInfo>;
+  /** A download URL for the current filter (CSV or JSON). */
+  exportHistoryUrl(format: 'csv' | 'json', query?: HistoryQuery): string;
+  /** Deletes a run's log and state file. */
+  deleteRun(id: string): Promise<void>;
   getRunLog(id: string): Promise<RunEvent[]>;
   getConfig(): Promise<ConfigInfo>;
   saveConfig(values: ConfigValues): Promise<ConfigInfo>;
@@ -305,7 +347,12 @@ export function createApi(deps: ApiDeps = {}): Api {
     getRecent: () => request<RecentEntry[]>('/api/recent'),
     openWorkspace: (path) => send('POST', '/api/workspace/open', { path }),
     getOverview: () => request<Overview>('/api/overview'),
-    getHistory: () => request<HistoryInfo>('/api/history'),
+    getHistory: (query) => request<HistoryInfo>(`/api/history${historyQueryString(query)}`),
+    getHistoryStats: (query) => request<HistoryStatsInfo>(`/api/history/stats${historyQueryString(query)}`),
+    exportHistoryUrl: (format, query) => `/api/history/export${historyQueryString({ ...query, format } as HistoryQuery)}`,
+    deleteRun: async (id) => {
+      await send('DELETE', `/api/runs/${encodeURIComponent(id)}`);
+    },
     getRunLog: async (id) => (await request<{ events: RunEvent[] }>(`/api/runs/${encodeURIComponent(id)}/log`)).events,
     getConfig: () => request<ConfigInfo>('/api/config'),
     saveConfig: (values) => send('PUT', '/api/config', values),

@@ -7,7 +7,7 @@ A local web app for running the **OpenSpec + Ralph** workflow (Plan → Implemen
 - **Implement**: pick tasks from `tasks.md` and run them in **Single pass** or **Loop until green** mode, with live Claude output and a Stop button.
 - **Review**: every passing task is one commit on a `ralph/<id>` branch. Read each diff, then Accept, Reject (revert) or Retry with a note, and Merge into your branch when you're done.
 - **Validate**: run the repo's validators (typecheck / test / lint / build) and see pass/fail with output.
-- **History**: every past run with status, duration and cost, cost totals (today / last 7 days / all time), and a full replay of any run's output.
+- **History**: every past run with status, duration, cost and tokens; search, filters, sorting, export and stats (see [History](#history)).
 - **Specs**: read-only browser for `openspec/specs/` (requirements and scenarios per domain).
 - **Settings**: edit `.ralph/config.json` in a form, validated by the same safety rules as loading.
 
@@ -74,6 +74,25 @@ The **Terminal** tab gives you up to 4 real shell sessions (PowerShell on Window
 ## Working across repos
 
 Click the repository path in the header to switch repos without restarting: pick one of your 10 most recent repos or paste a folder path. Switching is refused while a run is active. The recent list lives in `~/.ralph-gui/recent.json` (set `RALPH_GUI_HOME` to keep it elsewhere). The server still only listens on `127.0.0.1` and never lists your filesystem.
+
+## History
+
+Every run is logged to `<repo>/.ralph/runs/<runId>.jsonl`, and the History tab is built from those logs. Nothing is re-run.
+
+- **Search and filters:** free text (change, run id or task title), Change, Kind, Status, Model and a From/To date range (inclusive, your local dates). Filters and sort order are remembered per repository in this browser.
+- **Sorting and pages:** click Started, Duration or Cost to sort (again to reverse); 50 runs per page with Prev/Next.
+- **Stats** for the current filter: success rate (completed out of runs that ended), average cost per completed task, number of runs, and cost by model. The cost totals (today / last 7 days / all time) cover all runs; with a Change filter, "This change" shows that change's total.
+- **Run detail:** the cost, attempts, duration and tokens per task, every validator failure (marked "Output truncated" when the output was cut), the reviewer verdicts, and the full output replay.
+- **Tokens** come from the `usage` numbers on Claude's result line when the installed CLI reports them; when it doesn't, tokens are simply not shown (never as 0). Reviewer tokens count in the run total, not in a task's.
+- **Export** the current filter as CSV (one row per task) or JSON.
+- **Delete run** removes only that run's log and saved state, after a confirmation; branches, commits and review sessions are not touched.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /api/history` | `?q=&change=&kind=&status=&model=&from=&to=&sort=cost:desc&limit=50&offset=0` → `{ runs, totals, totalCount, matchCostUsd }`. Without parameters: the newest 50 runs. 400 for a bad date, sort, kind or a limit above 200. |
+| `GET /api/history/stats` | The same filters → success rate, average cost per task, average duration, totals by model, change and status. |
+| `GET /api/history/export` | `?format=csv\|json` plus the filters → a file download. |
+| `DELETE /api/runs/:id` | Deletes the run's log and state file (404 when unknown, 409 while it is the active run). |
 
 ## Commit with AI
 
