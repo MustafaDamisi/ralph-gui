@@ -13,6 +13,7 @@ interface Form {
   reviewerModel: string;
   checkpointCommits: boolean;
   failFastValidators: boolean;
+  loadMcpServers: boolean;
   /** '' = Auto (detect). */
   language: KnownLanguage | '';
   allowedTools: string;
@@ -33,6 +34,7 @@ function toForm(info: ConfigInfo): Form {
     reviewerModel: v.reviewerModel ?? '',
     checkpointCommits: v.checkpointCommits ?? d.checkpointCommits,
     failFastValidators: v.failFastValidators ?? d.failFastValidators ?? true,
+    loadMcpServers: v.loadMcpServers ?? d.loadMcpServers ?? true,
     language: v.language ?? '',
     allowedTools: (v.allowedTools ?? d.allowedTools).join('\n'),
     useDetected: v.validators === undefined,
@@ -55,6 +57,7 @@ export function changedValues(form: Form, defaults: ConfigInfo['defaults']): Con
   if (Number(form.runBudgetUsd) !== defaults.runBudgetUsd) out.runBudgetUsd = Number(form.runBudgetUsd);
   if (form.checkpointCommits !== defaults.checkpointCommits) out.checkpointCommits = form.checkpointCommits;
   if (form.failFastValidators !== (defaults.failFastValidators ?? true)) out.failFastValidators = form.failFastValidators;
+  if (form.loadMcpServers !== (defaults.loadMcpServers ?? true)) out.loadMcpServers = form.loadMcpServers;
   if (form.language !== '') out.language = form.language;
   if (form.isolation !== defaults.isolation) out.isolation = form.isolation;
   if (form.reviewer !== (defaults.reviewer ?? 'off')) out.reviewer = form.reviewer;
@@ -216,6 +219,11 @@ export function SettingsScreen({ api, visible, onSaved }: { api: Api; visible: b
         <label className="check">
           <input type="checkbox" checked={form.failFastValidators} onChange={(e) => set({ failFastValidators: e.target.checked })} />
           Stop validators at the first failure (implement runs) <span className="muted">(Validate and Archive always run all)</span>
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={form.loadMcpServers} onChange={(e) => set({ loadMcpServers: e.target.checked })} />
+          Load my MCP servers in implement and plan runs{' '}
+          <span className="muted">(turn off to save their tool definitions on every Claude call; the reviewer and commit messages never load them)</span>
         </label>
         <label className="field wide">
           <span>Allowed tools</span>

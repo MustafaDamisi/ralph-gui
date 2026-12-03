@@ -15,6 +15,15 @@ export interface ClaudeArgsOptions {
   allowedTools: readonly string[];
   model?: string;
   permissionMode?: PermissionMode;
+  /**
+   * Built-in tools to load (`--tools`): "" for none, or names such as "Read,Glob,Grep". Unset loads
+   * Claude Code's default set. Every loaded tool's definition is sent (and paid for) on each call.
+   */
+  tools?: string;
+  /** `--strict-mcp-config` with no config: none of the user's MCP servers (and their tool definitions) are loaded. */
+  noMcp?: boolean;
+  /** `--system-prompt`: replaces Claude Code's large default system prompt (only for small text-only tasks). */
+  systemPrompt?: string;
 }
 
 /** Formats a USD amount without float noise (5 - 0.6 - 0.6 → "3.8"). */
@@ -25,6 +34,9 @@ export function formatUsd(value: number): string {
 export function buildClaudeArgs(prompt: string, options: ClaudeArgsOptions, maxBudgetUsd: number): string[] {
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', options.permissionMode ?? 'acceptEdits'];
   if (options.allowedTools.length > 0) args.push('--allowedTools', ...options.allowedTools);
+  if (options.tools !== undefined) args.push('--tools', options.tools);
+  if (options.noMcp) args.push('--strict-mcp-config');
+  if (options.systemPrompt !== undefined) args.push('--system-prompt', options.systemPrompt);
   if (options.model) args.push('--model', options.model);
   args.push('--max-budget-usd', formatUsd(maxBudgetUsd));
   return args;

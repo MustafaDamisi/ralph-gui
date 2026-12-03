@@ -15,9 +15,9 @@ import { noValidatorsMessage } from './language-names.js';
 /** File tools only: a plan run writes markdown and never gets a shell. */
 export const PLAN_ALLOWED_TOOLS: readonly string[] = ['Read', 'Write', 'Edit', 'Glob', 'Grep'];
 
-export function buildPlanArgs(prompt: string, config: Pick<RalphConfig, 'model' | 'runBudgetUsd'>, modelOverride?: string): string[] {
+export function buildPlanArgs(prompt: string, config: Pick<RalphConfig, 'model' | 'runBudgetUsd'> & Partial<Pick<RalphConfig, 'loadMcpServers'>>, modelOverride?: string): string[] {
   const model = modelOverride ?? config.model;
-  return buildClaudeArgs(prompt, { allowedTools: PLAN_ALLOWED_TOOLS, ...(model ? { model } : {}) }, config.runBudgetUsd);
+  return buildClaudeArgs(prompt, { allowedTools: PLAN_ALLOWED_TOOLS, ...(config.loadMcpServers === false ? { noMcp: true } : {}), ...(model ? { model } : {}) }, config.runBudgetUsd);
 }
 
 async function readOptional(file: string): Promise<string | undefined> {
@@ -102,9 +102,17 @@ export function resolveCommitModel(config: Pick<RalphConfig, 'commitModel'>, pic
   return { model: undefined, source: 'default' };
 }
 
-/** One read-only Claude call: no tools, permission mode `default`, a $0.10 budget. */
+export const COMMIT_SYSTEM_PROMPT = 'You write git commit messages from a diff. Reply with only the commit message, following the rules in the request.';
+
+/** One read-only Claude call: no tools, no MCP servers, its own short system prompt, permission mode `default`. */
 export function buildCommitMessageArgs(diff: string, model: string | undefined): string[] {
-  return buildClaudeArgs(buildCommitMessagePrompt(diff), { allowedTools: [], permissionMode: 'default', ...(model ? { model } : {}) }, COMMIT_MESSAGE_BUDGET_USD);
+  // A pure text task: no tools, no MCP servers and a two-line system prompt instead of Claude Code's,
+  // which cuts the call from ~50,000 tokens of fixed overhead to a few thousand.
+  return buildClaudeArgs(
+    buildCommitMessagePrompt(diff),
+    { allowedTools: [], permissionMode: 'default', tools: '', noMcp: true, systemPrompt: COMMIT_SYSTEM_PROMPT, ...(model ? { model } : {}) },
+    COMMIT_MESSAGE_BUDGET_USD,
+  );
 }
 
 export interface CommitMessageRunOptions {

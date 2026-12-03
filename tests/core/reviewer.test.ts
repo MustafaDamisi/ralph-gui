@@ -32,7 +32,10 @@ describe('Reviewer settings', () => {
 describe('Reviewer invocation', () => {
   it('Read-only reviewer', () => {
     const args = buildReviewerArgs('P', { model: 'haiku', maxBudgetUsd: 1.5 });
-    const tools = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--model'));
+    const tools = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--tools'));
+    // Only those three tools are loaded, and no MCP servers.
+    expect(args[args.indexOf('--tools') + 1]).toBe('Read,Glob,Grep');
+    expect(args).toContain('--strict-mcp-config');
     expect(tools).toEqual(['Read', 'Glob', 'Grep']);
     expect(args.join(' ')).toContain('--model haiku');
     expect(args.slice(-2)).toEqual(['--max-budget-usd', '1.5']);

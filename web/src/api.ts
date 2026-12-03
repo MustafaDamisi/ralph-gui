@@ -62,6 +62,8 @@ export interface ConfigValues {
   reviewer?: 'off' | 'advisory' | 'blocking';
   reviewerModel?: string;
   failFastValidators?: boolean;
+  /** Load the user's MCP servers in implement/plan runs (default true). */
+  loadMcpServers?: boolean;
   /** Language override; omitted means detect automatically. */
   language?: KnownLanguage;
   validators?: ValidatorInfo[];
@@ -70,9 +72,10 @@ export interface ConfigValues {
 export interface ConfigInfo {
   values: ConfigValues;
   effective: WorkspaceInfo['config'] | null;
-  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer' | 'maxConflictRetries' | 'failFastValidators' | 'language'>> & {
+  defaults: Required<Omit<ConfigValues, 'model' | 'validators' | 'reviewerModel' | 'editor' | 'reviewer' | 'maxConflictRetries' | 'failFastValidators' | 'language' | 'loadMcpServers'>> & {
     maxConflictRetries?: number;
     failFastValidators?: boolean;
+    loadMcpServers?: boolean;
     model?: string;
     editor?: string;
     reviewer?: 'off' | 'advisory' | 'blocking';

@@ -85,7 +85,8 @@ export function buildReviewerPrompt({ change, task, specPaths, diff: fullDiff, f
 }
 
 export function buildReviewerArgs(prompt: string, { model, maxBudgetUsd }: { model?: string | undefined; maxBudgetUsd: number }): string[] {
-  return buildClaudeArgs(prompt, { allowedTools: REVIEWER_TOOLS, permissionMode: 'default', ...(model ? { model } : {}) }, maxBudgetUsd);
+  // Only its three read tools are loaded, and no MCP servers: their definitions would be paid for on every review.
+  return buildClaudeArgs(prompt, { allowedTools: REVIEWER_TOOLS, permissionMode: 'default', tools: REVIEWER_TOOLS.join(','), noMcp: true, ...(model ? { model } : {}) }, maxBudgetUsd);
 }
 
 const SEVERITIES = new Set(['high', 'medium', 'low']);

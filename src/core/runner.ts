@@ -595,7 +595,11 @@ export class ImplementRun extends BaseRun {
               ...(reviewerFindings ? { reviewerFindings } : {}),
             });
         const cleanReapply = resolution !== undefined && resolution.files.length === 0;
-        const args = buildClaudeArgs(prompt, { allowedTools: config.allowedTools, ...(model ? { model } : {}) }, budgetShare(config.runBudgetUsd - this.totalCostUsd));
+        const args = buildClaudeArgs(
+          prompt,
+          { allowedTools: config.allowedTools, ...(config.loadMcpServers ? {} : { noMcp: true }), ...(model ? { model } : {}) },
+          budgetShare(config.runBudgetUsd - this.totalCostUsd),
+        );
         // Counted when it starts (so the state saved at attempt_finished includes it), uncounted if Pause now kills it.
         if (!resolution) this.attemptsUsed.set(task.id, attempt);
         const outcome = cleanReapply ? { exitCode: 0, costUsd: 0, isError: false } : await this.runClaudeAttempt(args, task.id, Math.max(attempt, 1), { cwd: env.cwd });
