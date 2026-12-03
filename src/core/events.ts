@@ -4,7 +4,9 @@ import path from 'node:path';
 export type RunKind = 'implement' | 'plan' | 'validate' | 'archive';
 export type RunMode = 'single' | 'loop';
 export type TaskStatus = 'running' | 'done' | 'failed' | 'blocked' | 'stopped' | 'conflict' | 'skipped';
-export type RunStatus = 'running' | 'completed' | 'failed' | 'blocked' | 'budget_exceeded' | 'stopped' | 'error';
+export type RunStatus = 'running' | 'completed' | 'failed' | 'blocked' | 'budget_exceeded' | 'stopped' | 'error' | 'paused' | 'interrupted';
+/** Statuses a run_finished event can carry (a paused run emits run_paused instead). */
+export type FinishedStatus = Exclude<RunStatus, 'running' | 'paused' | 'interrupted'>;
 
 interface Base {
   runId: string;
@@ -47,7 +49,23 @@ export type RunEventBody =
   | { type: 'task_finished'; taskId: string; status: Exclude<TaskStatus, 'running'>; attempts: number; commit?: string; conflicts?: number }
   | { type: 'task_waiting'; taskId: string; reason: string }
   | { type: 'conflict_retry'; taskId: string; retry: number; max: number; files: string[] }
-  | { type: 'run_finished'; status: Exclude<RunStatus, 'running'>; totalCostUsd: number; newChanges?: string[]; error?: string };
+  | { type: 'run_finished'; status: FinishedStatus; totalCostUsd: number; newChanges?: string[]; error?: string }
+  | { type: 'run_paused'; status: 'paused'; totalCostUsd: number }
+  | {
+      type: 'run_resumed';
+      status: 'running';
+      change: string;
+      taskIds: string[];
+      mode: RunMode;
+      agents: number;
+      budgetUsd: number;
+      totalCostUsd: number;
+      maxAttemptsPerTask: number;
+      model?: string;
+      sessionId?: string;
+      branch?: string;
+    }
+  | { type: 'run_interrupted'; reason: string; totalCostUsd: number };
 
 export type RunEvent = RunEventBody & Base;
 
@@ -75,13 +93,15 @@ export class EventLog {
     root: string,
     readonly runId: string,
     private readonly now: () => number,
+    /** Seq of the first event (non-zero when a resumed run appends to an existing log). */
+    private readonly firstSeq = 0,
   ) {
     this.file = runLogPath(root, runId);
     mkdirSync(path.dirname(this.file), { recursive: true });
   }
 
   emit(body: RunEventBody): RunEvent {
-    const event = { ...body, runId: this.runId, seq: this.events.length, ts: new Date(this.now()).toISOString() } as RunEvent;
+    const event = { ...body, runId: this.runId, seq: this.firstSeq + this.events.length, ts: new Date(this.now()).toISOString() } as RunEvent;
     this.events.push(event);
     try {
       appendFileSync(this.file, `${JSON.stringify(event)}\n`, 'utf8');
@@ -121,5 +141,7 @@ export interface Run {
   readonly events: readonly RunEvent[];
   start(): Promise<RunStatus>;
   stop(): void;
+  /** Implement runs only: pause gracefully, or at once with `now`. */
+  pause?(now?: boolean): void;
   subscribe(fn: Listener, replayFrom?: number): () => void;
 }

@@ -54,6 +54,7 @@ describe('Implement screen with mode switch', () => {
     expect((screen.getByRole('button', { name: 'Run' }) as HTMLButtonElement).disabled).toBe(true);
     const stop = screen.getByRole('button', { name: 'Stop' });
     await userEvent.click(stop);
+    await userEvent.click(screen.getByRole('button', { name: 'Yes, stop' }));
     expect(fetch).toHaveBeenCalledWith('/api/runs/r1/stop', expect.objectContaining({ method: 'POST' }));
     expect(FakeEventSource.last().url).toBe('/api/runs/r1/events');
   });

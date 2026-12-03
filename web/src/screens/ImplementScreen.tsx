@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { Api, ChangeInfo, RunMode, WorkspaceInfo } from '../api.js';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Api, ChangeInfo, ResumableRun, RunMode, WorkspaceInfo } from '../api.js';
 import { ArchiveDialog } from '../components/ArchiveDialog.js';
+import { ResumeBanner } from '../components/ResumeBanner.js';
 import { ModelPicker, modelOf, useModelChoice } from '../components/ModelPicker.js';
 import { LogPanel } from '../components/LogPanel.js';
 import { useRun, type TaskRunStatus } from '../runState.js';
@@ -12,6 +13,8 @@ interface Props {
   change: string | undefined;
   config: WorkspaceInfo['config'];
   attachRunId?: string | undefined;
+  /** Changes whenever the app asks to (re)attach, even to the same run id (e.g. after a resume). */
+  attachKey?: number;
   /** Workspace root, used to remember the model choice per repo. */
   root?: string;
   /** Effective isolation of the workspace; parallel agents need "branch". */
@@ -20,7 +23,7 @@ interface Props {
   onRunFinished?: () => void;
 }
 
-export function ImplementScreen({ api, change, config, attachRunId, onRunFinished, root = '', isolation = 'branch' }: Props) {
+export function ImplementScreen({ api, change, config, attachRunId, attachKey = 0, onRunFinished, root = '', isolation = 'branch' }: Props) {
   const [details, setDetails] = useState<ChangeInfo>();
   const [loadError, setLoadError] = useState<string>();
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -29,6 +32,16 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
   const [modelChoice, setModelChoice] = useModelChoice(root);
   const [agents, setAgents] = useState(1);
   const [show, setShow] = useState('all');
+  const [confirmStop, setConfirmStop] = useState(false);
+  const [resumable, setResumable] = useState<ResumableRun[]>([]);
+
+  const loadResumable = useCallback(async () => {
+    try {
+      setResumable(await api.listResumable());
+    } catch {
+      setResumable([]);
+    }
+  }, [api]);
 
   const load = useCallback(
     async (keepSelection: boolean) => {
@@ -46,20 +59,27 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
     [api, change],
   );
 
-  const run = useRun(api, () => {
+  const afterRun = (): void => {
+    setConfirmStop(false);
     void load(true);
+    void loadResumable();
     onRunFinished?.();
-  });
+  };
+  const run = useRun(api, afterRun, afterRun);
   const { attach } = run;
+  const shownRunId = useRef<string | undefined>(undefined);
+  shownRunId.current = run.runId;
 
   useEffect(() => {
     setDetails(undefined);
     void load(false);
-  }, [load]);
+    void loadResumable();
+  }, [load, loadResumable]);
 
   useEffect(() => {
-    if (attachRunId) attach(attachRunId);
-  }, [attachRunId, attach]);
+    // Re-attaching to the run already shown (a resume) keeps its earlier task statuses.
+    if (attachRunId) attach(attachRunId, attachRunId === shownRunId.current);
+  }, [attachRunId, attachKey, attach]);
 
   if (!change) return <p className="empty">No change selected. Create one on the Plan tab.</p>;
   if (loadError) return <p className="error">{loadError}</p>;
@@ -127,10 +147,41 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
           >
             Run
           </button>
-          {run.running && (
-            <button type="button" className="danger" onClick={() => void run.stop()}>
+          {run.running && !run.pausing && (
+            <button type="button" onClick={() => void run.pause()}>
+              Pause
+            </button>
+          )}
+          {run.running && run.pausing && (
+            <>
+              <span className="muted">Pausing after the current attempt…</span>
+              <button type="button" onClick={() => void run.pause(true)}>
+                Pause now
+              </button>
+            </>
+          )}
+          {run.running && !confirmStop && (
+            <button type="button" className="danger" onClick={() => setConfirmStop(true)}>
               Stop
             </button>
+          )}
+          {run.running && confirmStop && (
+            <span className="confirm">
+              Stop the run? The current task is rolled back and the run cannot be resumed.{' '}
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  setConfirmStop(false);
+                  void run.stop();
+                }}
+              >
+                Yes, stop
+              </button>{' '}
+              <button type="button" onClick={() => setConfirmStop(false)}>
+                Cancel
+              </button>
+            </span>
           )}
           <button type="button" disabled={run.running} onClick={() => setArchiving(true)}>
             Archive change
@@ -162,6 +213,14 @@ export function ImplementScreen({ api, change, config, attachRunId, onRunFinishe
         </dl>
       </div>
       {run.error && <p className="error">{run.error}</p>}
+      {!run.running && (
+        <ResumeBanner
+          api={api}
+          runs={resumable.filter((r) => r.change === change)}
+          onResume={(r) => run.resume(r.runId)}
+          onDiscarded={() => void loadResumable()}
+        />
+      )}
       {archiving && (
         <ArchiveDialog
           api={api}

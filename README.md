@@ -70,7 +70,28 @@ Tasks run in file order, one Claude process at a time. After every attempt, any 
 
 **Keeping costs down.** Claude is told to run only the single most relevant test for the files it changed; the runner runs the full validator list (typecheck, tests, lint, build) after Claude finishes. With `failFastValidators` (default on), an implement attempt stops at the first failing validator, so a broken typecheck doesn't also pay for a full test run. The Validate tab and Archive always run every validator. Prompts also ask Claude to be terse (no summaries or preamble).
 
-The run also stops when the summed cost (`total_cost_usd` from each Claude result) reaches `runBudgetUsd` (status `budget_exceeded`), or when you press **Stop**, which kills the Claude process tree (`taskkill /T /F` on Windows).
+The run also stops when the summed cost (`total_cost_usd` from each Claude result) reaches `runBudgetUsd` (status `budget_exceeded`), or when you press **Stop** (it asks first), which kills the Claude process tree (`taskkill /T /F` on Windows). A stopped run cannot be resumed; use **Pause** for that.
+
+## Pause and resume
+
+Implement runs can be paused and resumed later, even after closing Ralph GUI.
+
+- **Pause** (no confirmation): the attempt in flight finishes, including its validators, reviewer and commit; no new attempt or task starts. The screen shows "Pausing after the current attempt…". A task that is waiting for a retry is rolled back to the last good commit, keeping its attempt count and the last failure output for the next attempt.
+- **Pause now**: kills the running Claude like Stop. That attempt is discarded and **not counted**. Parallel runs remove the unfinished tasks' worktrees; resume creates fresh ones from the run branch.
+- **Resume** keeps the same run id and log, the same review branch, the money already spent (the remaining budget is shown), the attempts used per task and the last failure output. Done tasks never run again, and tasks that depend on a failed one stay skipped. The limits, validators and tools are the ones the run started with, even if you changed Settings meanwhile.
+- **Resume refuses** (and changes nothing) when the run branch is gone or has new commits, `tasks.md` changed beyond its checkboxes, the change folder is gone, the config is invalid, the working tree has uncommitted changes, or another run is active. Start a new run instead, or clean up and try again.
+- **Crashes:** a run still marked running when Ralph GUI starts becomes **interrupted**. Nothing is ever resumed automatically; Overview shows a banner with **Resume** and **Discard**. The cost of the attempt that was running at the crash may be missing.
+- **Discard** deletes only the saved state (`.ralph/runs/<id>.state.json`). The log, the commits and the review branch stay; discard the branch in the Review tab if you don't want it.
+
+Plan, Validate and Archive runs cannot be paused (they're a single step).
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /api/runs/:id/pause` | Body `{ "now": true }` for Pause now. 400 for non-implement runs, 409 if not running. |
+| `POST /api/runs/:id/resume` | 202 with the same `runId`; 400 with the reason when resume is refused, 409 when another run is active. |
+| `GET /api/runs/:id/state` | The saved run state. |
+| `POST /api/runs/:id/discard` | Deletes the state file of a paused or interrupted run. |
+| `GET /api/runs/resumable` | Paused and interrupted runs with their remaining budget and attempts left per task. |
 
 ## Review and undo
 

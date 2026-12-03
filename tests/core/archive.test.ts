@@ -149,7 +149,11 @@ describe.skipIf(!hasHistory)('Regression: add-review-and-undo archive', () => {
       // The developer-hub change may add requirements later; compare the ones that existed after the review archive.
       const names = today.requirements.map((r) => r.name);
       expect(merged.requirements.map((r) => r.name)).toEqual(names.slice(0, merged.requirements.length));
-      expect(merged.requirements).toEqual(today.requirements.slice(0, merged.requirements.length));
+      // Later MODIFIED deltas (e.g. token-quick-wins) may append scenarios; the earlier ones must stay, in order.
+      merged.requirements.forEach((req, i) => {
+        const now = today.requirements[i]!;
+        expect(now.scenarios.slice(0, req.scenarios.length)).toEqual(req.scenarios);
+      });
     }
     expect(files.get('runner')).toContain('- **GIVEN** default config with `isolation: "none"`');
   });

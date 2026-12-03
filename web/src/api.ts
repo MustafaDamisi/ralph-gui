@@ -1,4 +1,5 @@
 import type { RunEvent, RunKind, RunMode } from '../../src/core/events.js';
+import type { ResumableRun, RunState as SavedRunState } from '../../src/core/run-state.js';
 import type { CostTotals, RunSummary } from '../../src/core/history.js';
 import type { Overview } from '../../src/core/overview.js';
 import type { RecentEntry } from '../../src/core/recent.js';
@@ -41,7 +42,7 @@ export interface ConfigInfo {
   error?: string;
 }
 
-export type { RunEvent, RunKind, RunMode };
+export type { RunEvent, RunKind, RunMode, ResumableRun, SavedRunState };
 
 export interface TaskInfo {
   id: string;
@@ -144,7 +145,15 @@ export interface Api {
   startRun(change: string, taskIds: string[], mode: RunMode, model?: string, agents?: number): Promise<{ runId: string }>;
   startValidate(): Promise<{ runId: string }>;
   stopRun(runId: string): Promise<void>;
-  /** Streams a run's events; returns a function that closes the stream. Closes itself after run_finished. */
+  /** Implement runs: pause after the current attempt, or at once with `now`. */
+  pauseRun(runId: string, now?: boolean): Promise<void>;
+  resumeRun(runId: string): Promise<{ runId: string }>;
+  getRunState(runId: string): Promise<SavedRunState>;
+  /** Deletes the saved state of a paused or interrupted run (its log is kept). */
+  discardRun(runId: string): Promise<void>;
+  /** Paused and interrupted runs of the current repo, newest first. */
+  listResumable(): Promise<ResumableRun[]>;
+  /** Streams a run's events; returns a function that closes the stream. Closes itself after run_finished or run_paused. */
   subscribe(runId: string, onEvent: (event: RunEvent) => void): () => void;
   getReview(id: string): Promise<ReviewInfo>;
   getTaskDiff(id: string, taskId: string): Promise<string>;
@@ -308,6 +317,15 @@ export function createApi(deps: ApiDeps = {}): Api {
     stopRun: async (runId) => {
       await send('POST', `/api/runs/${encodeURIComponent(runId)}/stop`);
     },
+    pauseRun: async (runId, now) => {
+      await send('POST', `/api/runs/${encodeURIComponent(runId)}/pause`, now ? { now: true } : {});
+    },
+    resumeRun: (runId) => send('POST', `/api/runs/${encodeURIComponent(runId)}/resume`),
+    getRunState: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/state`),
+    discardRun: async (runId) => {
+      await send('POST', `/api/runs/${encodeURIComponent(runId)}/discard`);
+    },
+    listResumable: () => request('/api/runs/resumable'),
     subscribe(runId, onEvent) {
       if (!ES) throw new Error('EventSource is not available');
       const source = new ES(`/api/runs/${encodeURIComponent(runId)}/events`);
@@ -325,8 +343,8 @@ export function createApi(deps: ApiDeps = {}): Api {
           return;
         }
         onEvent(event);
-        // The server ends the stream after run_finished; close so the browser does not reconnect.
-        if (event.type === 'run_finished') close();
+        // The server ends the stream after run_finished/run_paused; close so the browser does not reconnect.
+        if (event.type === 'run_finished' || event.type === 'run_paused') close();
       };
       return close;
     },

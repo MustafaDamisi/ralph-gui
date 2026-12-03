@@ -29,6 +29,8 @@ export interface RunState {
   /** Landing conflicts per task. */
   conflicts: Record<string, number>;
   finished?: Extract<RunEvent, { type: 'run_finished' }>;
+  /** Set by run_paused, cleared by run_resumed. */
+  paused?: boolean;
 }
 
 export interface LogEntry {
@@ -112,9 +114,23 @@ export function reduceRunEvent(state: RunState, event: RunEvent | { type: 'reset
         conflicts: event.conflicts ? { ...state.conflicts, [event.taskId]: event.conflicts } : state.conflicts,
         ...appendLines(state, `━━ Task ${event.taskId}: ${event.status} after ${event.attempts} attempt(s)`, taskIdOf(event)),
       };
+    case 'run_paused':
+      return { ...state, paused: true, totalCostUsd: event.totalCostUsd, ...appendLines(state, `⏸ run paused ($${event.totalCostUsd.toFixed(2)} spent)`, undefined) };
+    case 'run_resumed': {
+      const { finished: _finished, ...rest } = state;
+      void _finished;
+      return {
+        ...rest,
+        paused: false,
+        agents: event.agents,
+        totalCostUsd: event.totalCostUsd,
+        ...appendLines(state, `▶ run resumed ($${(event.budgetUsd - event.totalCostUsd).toFixed(2)} of the budget left)`, undefined),
+      };
+    }
     case 'run_finished':
       return {
         ...state,
+        paused: false,
         finished: event,
         totalCostUsd: event.totalCostUsd,
         ...appendLines(state, `■ run ${event.status}${event.error ? `: ${event.error}` : ''}`, taskIdOf(event)),
@@ -127,36 +143,55 @@ export function reduceRunEvent(state: RunState, event: RunEvent | { type: 'reset
 export interface UseRun {
   runId?: string;
   running: boolean;
+  /** Pause was requested; the run is finishing its current attempt. */
+  pausing: boolean;
   state: RunState;
   error?: string;
   start(starter: () => Promise<{ runId: string }>): Promise<void>;
-  attach(runId: string): void;
+  /** Follows a run's events. `keep` keeps the current state (resuming the same run). */
+  attach(runId: string, keep?: boolean): void;
   stop(): Promise<void>;
+  pause(now?: boolean): Promise<void>;
+  /** Resumes a paused or interrupted run; keeps the earlier statuses when it is the run shown. */
+  resume(runId: string): Promise<void>;
 }
 
 /** Starts or attaches to a server run and folds its SSE events into RunState. */
-export function useRun(api: Api, onFinished?: (event: Extract<RunEvent, { type: 'run_finished' }>) => void): UseRun {
+export function useRun(
+  api: Api,
+  onFinished?: (event: Extract<RunEvent, { type: 'run_finished' }>) => void,
+  onPaused?: () => void,
+): UseRun {
   const [state, dispatch] = useReducer(reduceRunEvent, initialRunState);
   const [runId, setRunId] = useState<string>();
   const [running, setRunning] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const [error, setError] = useState<string>();
   const closeRef = useRef<(() => void) | undefined>(undefined);
   const finishedRef = useRef(onFinished);
   finishedRef.current = onFinished;
+  const pausedRef = useRef(onPaused);
+  pausedRef.current = onPaused;
 
   useEffect(() => () => closeRef.current?.(), []);
 
   const attach = useCallback(
-    (id: string) => {
+    (id: string, keep = false) => {
       closeRef.current?.();
-      dispatch({ type: 'reset' });
+      if (!keep) dispatch({ type: 'reset' });
       setRunId(id);
       setRunning(true);
+      setPausing(false);
       closeRef.current = api.subscribe(id, (event) => {
         dispatch(event);
         if (event.type === 'run_finished') {
           setRunning(false);
+          setPausing(false);
           finishedRef.current?.(event);
+        } else if (event.type === 'run_paused') {
+          setRunning(false);
+          setPausing(false);
+          pausedRef.current?.();
         }
       });
     },
@@ -185,5 +220,31 @@ export function useRun(api: Api, onFinished?: (event: Extract<RunEvent, { type: 
     }
   }, [api, runId]);
 
-  return { ...(runId ? { runId } : {}), running, state, ...(error ? { error } : {}), start, attach, stop };
+  const pause = useCallback(
+    async (now = false) => {
+      if (!runId) return;
+      try {
+        await api.pauseRun(runId, now);
+        setPausing(true);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    },
+    [api, runId],
+  );
+
+  const resume = useCallback(
+    async (id: string) => {
+      setError(undefined);
+      try {
+        await api.resumeRun(id);
+        attach(id, id === runId);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    },
+    [api, attach, runId],
+  );
+
+  return { ...(runId ? { runId } : {}), running, pausing, state, ...(error ? { error } : {}), start, attach, stop, pause, resume };
 }

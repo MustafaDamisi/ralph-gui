@@ -29,7 +29,8 @@ import { readRecent, recordRecent } from '../core/recent.js';
 import { TerminalLimitError, TerminalManager, TerminalNotFoundError, TerminalUnavailableError, type TerminalEvent } from '../core/terminal.js';
 import { GitSetupError, initRepository, makeInitialCommit, previewInitialCommit } from '../core/git-setup.js';
 import { defaultLauncher, hasWindowsTerminal, LAUNCH_TARGETS, launchCommand, type LaunchTarget, type Launcher } from '../core/launch.js';
-import { createRunner, type RunnerDeps } from '../core/runner.js';
+import { checkResume, createRunner, resumeRunner, type RunnerDeps } from '../core/runner.js';
+import { deleteRunState, listResumable, markInterrupted, readRunState, RunStateError, type RunState } from '../core/run-state.js';
 import { ArchiveRun, PlanRun, ValidateRun } from '../core/runs.js';
 import { initOpenSpec, listChanges, openWorkspace } from '../core/workspace.js';
 import { streamRunEvents } from './sse.js';
@@ -97,6 +98,16 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
   const runs = new Map<string, Run>();
   let activeRun: Run | undefined;
 
+  /** Runs left `running` by a crash or restart become `interrupted`; nothing is resumed automatically. */
+  const detectInterrupted = (): void => {
+    try {
+      markInterrupted(root);
+    } catch {
+      // an unreadable runs folder must not stop the server
+    }
+  };
+  detectInterrupted();
+
   const app = new Hono();
 
   // DNS-rebinding and cross-site protection: only our own host, and only same-origin writes.
@@ -163,6 +174,7 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
       return c.json({ error: (err as Error).message }, 400);
     }
     root = ws.root;
+    detectInterrupted();
     if (options.recordRecent !== false) await recordRecent(root).catch(() => undefined);
     const review = await reviewState(ws.config.isolation);
     return c.json({ ...ws, ...review, activeRun: null });
@@ -259,6 +271,57 @@ export function createApp(options: AppOptions): Hono & { state: AppState } {
     const run = new ValidateRun({ root, config, ...(options.deps ? { deps: options.deps } : {}) });
     launch(run);
     return c.json({ runId: run.id }, 202);
+  });
+
+  // --- pause and resume (registered before /api/runs/:id) ---------------
+  app.get('/api/runs/resumable', (c) => c.json(listResumable(root)));
+
+  /** The state file of a run, or the error response for it. */
+  function stateOr(c: Context, id: string): RunState | Response {
+    try {
+      return readRunState(root, id);
+    } catch (err) {
+      if (err instanceof RunStateError) return c.json({ error: err.message }, err.code === 'not_found' ? 404 : 400);
+      throw err;
+    }
+  }
+
+  app.get('/api/runs/:id/state', (c) => {
+    const state = stateOr(c, c.req.param('id'));
+    return state instanceof Response ? state : c.json(state);
+  });
+
+  app.post('/api/runs/:id/pause', async (c) => {
+    const run = runs.get(c.req.param('id'));
+    if (!run) return c.json({ error: 'Run not found' }, 404);
+    if (!run.pause) return c.json({ error: 'pause is only supported for implement runs' }, 400);
+    if (run.status !== 'running') return c.json({ error: `The run is ${run.status}, not running` }, 409);
+    const body = await jsonBody(c);
+    run.pause(body?.now === true);
+    return c.json({ id: run.id, status: 'pausing' });
+  });
+
+  app.post('/api/runs/:id/resume', async (c) => {
+    const state = stateOr(c, c.req.param('id'));
+    if (state instanceof Response) return state;
+    if (activeRun) return busy(c);
+    const config = await configOr400(c);
+    if (config instanceof Response) return config;
+    const reason = await checkResume(root, state, options.deps?.git);
+    if (reason) return c.json({ error: reason }, 400);
+    const run = resumeRunner(state, { root, config, ...(options.deps ? { deps: options.deps } : {}) });
+    launch(run);
+    return c.json({ runId: run.id }, 202);
+  });
+
+  app.post('/api/runs/:id/discard', (c) => {
+    const state = stateOr(c, c.req.param('id'));
+    if (state instanceof Response) return state;
+    if (state.status !== 'paused' && state.status !== 'interrupted') {
+      return c.json({ error: `Only paused or interrupted runs can be discarded (this one is ${state.status})` }, 400);
+    }
+    deleteRunState(root, state.runId);
+    return c.json({ ok: true });
   });
 
   app.get('/api/runs/:id', (c) => {

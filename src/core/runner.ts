@@ -1,6 +1,18 @@
+import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { RalphConfig } from './config.js';
+import { loadConfig, type RalphConfig } from './config.js';
+import {
+  applySnapshot,
+  logLength,
+  snapshotConfig,
+  tasksHashOf,
+  trimFailures,
+  writeRunState,
+  type FinalTaskStatus,
+  type RunState,
+  type RunStateStatus,
+} from './run-state.js';
 import { buildClaudeArgs, killClaude, startClaude, type ClaudeChild, type ClaudeEvent, type ClaudeHandle, type ClaudeResult } from './claude.js';
 import { contextPaths, tasksPath } from './change.js';
 import { EventLog, makeRunId, type Listener, type Run, type RunEvent, type RunEventBody, type RunMode, type RunStatus, type TaskStatus } from './events.js';
@@ -11,7 +23,7 @@ import { defaultExec, runValidators, type ExecFn } from './validators.js';
 import { createGit, defaultGitRunner, GitConflictError, type Git, type GitRunner } from './git.js';
 import { applyWorktreeSetup, createTaskWorktree, removeRunWorktrees, removeTaskWorktree } from './worktree.js';
 import { checkPreconditions, type IsolationPlan } from './isolation.js';
-import { newSession, pendingSessionForBranch, saveSession, upsertTask, type ReviewSession, type ReviewVerdict } from './review.js';
+import { loadSession, newSession, pendingSessionForBranch, saveSession, upsertTask, type ReviewSession, type ReviewVerdict } from './review.js';
 import { blocks, buildReviewerArgs, buildReviewerPrompt, formatFindings, parseVerdict } from './reviewer.js';
 
 export type SpawnClaudeFn = (args: string[], options: { cwd: string; onEvent: (event: ClaudeEvent) => void }) => ClaudeHandle;
@@ -96,6 +108,8 @@ export abstract class BaseRun implements Run {
   protected readonly log: EventLog;
   protected readonly deps: RunnerDeps;
   protected stopped = false;
+  /** Set by pause(): the run ends `paused` at the next attempt or task boundary. */
+  protected pauseRequested = false;
   protected totalCostUsd = 0;
   private currentStatus: RunStatus = 'running';
   private started = false;
@@ -108,10 +122,13 @@ export abstract class BaseRun implements Run {
     protected readonly root: string,
     protected readonly config: RalphConfig,
     deps: Partial<RunnerDeps> | undefined,
+    /** A resumed run keeps its id, appends to its log and continues its spent budget. */
+    resume?: { id: string; totalCostUsd: number },
   ) {
     this.deps = { ...defaultRunnerDeps, ...deps };
-    this.id = makeRunId(this.deps.now());
-    this.log = new EventLog(root, this.id, this.deps.now);
+    this.id = resume?.id ?? makeRunId(this.deps.now());
+    this.log = new EventLog(root, this.id, this.deps.now, resume ? logLength(root, resume.id) : 0);
+    if (resume) this.totalCostUsd = resume.totalCostUsd;
     this.stopSignal = new Promise((resolve) => {
       this.resolveStop = () => resolve('stopped');
     });
@@ -139,8 +156,14 @@ export abstract class BaseRun implements Run {
 
   stop(): void {
     if (this.stopped || this.currentStatus !== 'running') return;
-    this.stopped = true;
+    this.pauseRequested = false; // Stop wins over a pending pause
     this.emit({ type: 'log', text: 'Stop requested.', stream: 'system' });
+    this.killAll();
+  }
+
+  /** Kills every live Claude process and aborts running validators. */
+  protected killAll(): void {
+    this.stopped = true;
     for (const handle of this.liveClaude) {
       try {
         this.deps.kill(handle.child);
@@ -160,22 +183,33 @@ export abstract class BaseRun implements Run {
     let extra: RunExtra = {};
     try {
       const result = await this.execute();
-      status = this.stopped ? 'stopped' : result.status;
+      status = this.stopped && !this.pauseRequested ? 'stopped' : result.status;
+      if (status === 'stopped' && this.pauseRequested) status = 'paused';
       extra = result.extra ?? {};
     } catch (err) {
-      status = this.stopped ? 'stopped' : 'error';
+      status = this.stopped && !this.pauseRequested ? 'stopped' : 'error';
       error = (err as Error).message;
       this.emit({ type: 'log', text: `Error: ${error}`, stream: 'system' });
     }
     this.currentStatus = status;
+    this.onEnd(status);
+    if (status === 'paused') {
+      this.emit({ type: 'run_paused', status: 'paused', totalCostUsd: round(this.totalCostUsd) });
+      return status;
+    }
     this.emit({
       type: 'run_finished',
-      status,
+      status: status === 'interrupted' ? 'stopped' : status,
       totalCostUsd: round(this.totalCostUsd),
       ...extra,
       ...(error !== undefined ? { error } : {}),
     });
     return status;
+  }
+
+  /** Called with the final status just before the last event is emitted. */
+  protected onEnd(_status: Exclude<RunStatus, 'running'>): void {
+    // implement runs save their state here
   }
 
   protected abstract execute(): Promise<{ status: Exclude<RunStatus, 'running'>; extra?: RunExtra }>;
@@ -235,13 +269,88 @@ export class ImplementRun extends BaseRun {
   /** Last commit known to be good on the run branch; failed work is reset to it. */
   private lastGood: string | undefined;
   private reviewerWarned = false;
+  /** Counted attempts, landing conflicts and last failures per task (saved for resume). */
+  private readonly attemptsUsed = new Map<string, number>();
+  private readonly conflictsUsed = new Map<string, number>();
+  private readonly lastFailures = new Map<string, ValidatorFailure[]>();
+  private readonly createdAt: string;
 
-  constructor(private readonly options: RunnerOptions) {
-    super(options.root, options.config, options.deps);
+  constructor(
+    private readonly options: RunnerOptions,
+    private readonly resumeState?: RunState,
+  ) {
+    super(options.root, options.config, options.deps, resumeState ? { id: resumeState.runId, totalCostUsd: resumeState.totalCostUsd } : undefined);
+    this.createdAt = resumeState?.createdAt ?? new Date(this.deps.now()).toISOString();
+    if (resumeState) {
+      for (const [id, n] of Object.entries(resumeState.attempts)) this.attemptsUsed.set(id, n);
+      for (const [id, n] of Object.entries(resumeState.conflicts)) this.conflictsUsed.set(id, n);
+      for (const [id, f] of Object.entries(resumeState.lastFailure ?? {})) this.lastFailures.set(id, f);
+      for (const [id, s] of Object.entries(resumeState.taskStatus)) this.taskStatus.set(id, s);
+    }
   }
 
   getTaskStatus(id: string): TaskStatus | undefined {
     return this.taskStatus.get(id);
+  }
+
+  /**
+   * Pauses the run. Graceful (default): the attempt in flight finishes, nothing new starts.
+   * `now`: kills the Claude processes; the killed attempt is not counted.
+   */
+  pause(now = false): void {
+    if (this.status !== 'running' || (this.stopped && !this.pauseRequested)) return;
+    if (!this.pauseRequested) {
+      this.pauseRequested = true;
+      if (!now) this.emit({ type: 'log', text: 'Pause requested: pausing after the current attempt.', stream: 'system' });
+    }
+    if (now && !this.stopped) {
+      this.emit({ type: 'log', text: 'Pausing now: the current attempt is discarded and not counted.', stream: 'system' });
+      this.killAll();
+    }
+  }
+
+  protected override emit(body: RunEventBody): void {
+    super.emit(body);
+    if (body.type === 'run_started' || body.type === 'run_resumed' || body.type === 'attempt_finished' || body.type === 'task_finished') {
+      this.saveState('running');
+    }
+  }
+
+  protected override onEnd(status: Exclude<RunStatus, 'running'>): void {
+    this.saveState(status === 'paused' ? 'paused' : 'finished');
+  }
+
+  private saveState(status: RunStateStatus): void {
+    const o = this.options;
+    const taskStatus: Record<string, FinalTaskStatus> = {};
+    for (const [id, s] of this.taskStatus) if (s !== 'running' && s !== 'stopped') taskStatus[id] = s;
+    const state: RunState = {
+      runId: this.id,
+      kind: 'implement',
+      status,
+      change: o.change,
+      taskIds: o.taskIds,
+      mode: o.mode,
+      ...((o.model ?? this.config.model) ? { model: o.model ?? this.config.model } : {}),
+      agents: o.agents ?? 1,
+      ...(o.reviewerNote ? { reviewerNote: o.reviewerNote } : {}),
+      configSnapshot: snapshotConfig(this.config),
+      totalCostUsd: round(this.totalCostUsd),
+      taskStatus,
+      attempts: Object.fromEntries(this.attemptsUsed),
+      conflicts: Object.fromEntries(this.conflictsUsed),
+      ...(this.lastFailures.size > 0 ? { lastFailure: Object.fromEntries(this.lastFailures) } : {}),
+      ...(this.session ? { sessionId: this.session.id, branch: this.session.branch, baseBranch: this.session.baseBranch } : {}),
+      ...(this.lastGood ? { lastGoodCommit: this.lastGood } : {}),
+      tasksHash: tasksHashOf(this.root, o.change),
+      createdAt: this.createdAt,
+      updatedAt: new Date(this.deps.now()).toISOString(),
+    };
+    try {
+      writeRunState(this.root, state);
+    } catch (err) {
+      super.emit({ type: 'log', text: `Could not save run state: ${(err as Error).message}`, stream: 'stderr' });
+    }
   }
 
   /** The review session this run commits to (branch mode only). */
@@ -274,6 +383,11 @@ export class ImplementRun extends BaseRun {
     conflicts = 0,
   ): Promise<void> {
     if (status !== 'done' && rollback) await this.rollback(task);
+    if (status !== 'stopped') {
+      if (attempts > 0) this.attemptsUsed.set(task.id, attempts);
+      if (status === 'done') this.lastFailures.delete(task.id);
+    }
+    if (conflicts > 0) this.conflictsUsed.set(task.id, conflicts);
     this.taskStatus.set(task.id, status);
     this.emit({ type: 'task_finished', taskId: task.id, status, attempts, ...(commit ? { commit } : {}), ...(conflicts > 0 ? { conflicts } : {}) });
   }
@@ -396,9 +510,10 @@ export class ImplementRun extends BaseRun {
       return { status: 'failed' };
     }
 
-    let attempt = 0;
-    let conflicts = 0;
-    let previousFailure: ValidatorFailure[] | undefined;
+    // A resumed task continues its attempt count and gets its last failure as feedback.
+    let attempt = this.attemptsUsed.get(task.id) ?? 0;
+    let conflicts = this.conflictsUsed.get(task.id) ?? 0;
+    let previousFailure: ValidatorFailure[] | undefined = this.lastFailures.get(task.id);
     let reviewerFindings: string | undefined;
     /** Set while the next Claude call resolves a landing conflict; that call is not an attempt unless it fails. */
     let resolving: { files: string[] } | undefined;
@@ -410,6 +525,8 @@ export class ImplementRun extends BaseRun {
 
     try {
       for (;;) {
+        // Pause boundary: no new attempt starts; the task is rolled back and resumes later.
+        if (this.pauseRequested) return await end('stopped');
         if (this.totalCostUsd >= config.runBudgetUsd) {
           this.emit({ type: 'log', text: `Run budget of $${config.runBudgetUsd} reached ($${round(this.totalCostUsd)} spent).`, stream: 'system' });
           await end('stopped');
@@ -434,7 +551,13 @@ export class ImplementRun extends BaseRun {
             });
         const cleanReapply = resolution !== undefined && resolution.files.length === 0;
         const args = buildClaudeArgs(prompt, { allowedTools: config.allowedTools, ...(model ? { model } : {}) }, budgetShare(config.runBudgetUsd - this.totalCostUsd));
+        // Counted when it starts (so the state saved at attempt_finished includes it), uncounted if Pause now kills it.
+        if (!resolution) this.attemptsUsed.set(task.id, attempt);
         const outcome = cleanReapply ? { exitCode: 0, costUsd: 0, isError: false } : await this.runClaudeAttempt(args, task.id, Math.max(attempt, 1), { cwd: env.cwd });
+        if (outcome === undefined && !resolution) {
+          if (attempt > 1) this.attemptsUsed.set(task.id, attempt - 1);
+          else this.attemptsUsed.delete(task.id);
+        }
 
         // Only the runner decides which boxes are ticked.
         const after = await this.readTasks(env.cwd);
@@ -489,6 +612,7 @@ export class ImplementRun extends BaseRun {
 
           // A landing conflict is contention, not the task's fault: it uses the conflict budget, not attempts.
           conflicts += 1;
+          this.conflictsUsed.set(task.id, conflicts);
           this.emit({ type: 'log', text: `Task ${task.id} conflicts with tasks that landed meanwhile.`, stream: 'system', taskId: task.id });
           if (conflicts > config.maxConflictRetries) return await end('conflict');
           await env.dispose().catch(() => undefined);
@@ -510,6 +634,8 @@ export class ImplementRun extends BaseRun {
 
         // A failed resolution becomes a regular failed attempt.
         if (resolution) attempt += 1;
+        this.attemptsUsed.set(task.id, attempt);
+        if (failures.length > 0) this.lastFailures.set(task.id, trimFailures(failures));
         if (mode === 'single') return await end('failed');
         if (attempt >= config.maxAttemptsPerTask) return await this.blockTask(task, attempt, end);
         previousFailure = failures;
@@ -544,32 +670,60 @@ export class ImplementRun extends BaseRun {
       agents,
     };
 
-    try {
-      this.isolation = await checkPreconditions(this.root, config, change, this.deps.git);
-      if (agents > 1 && this.isolation.isolation !== 'branch') {
-        throw new Error('Parallel agents need branch isolation: use a git repository with at least one commit and keep "isolation": "branch".');
-      }
-    } catch (err) {
-      this.emit(started);
-      throw err;
-    }
-
     const selected = new Set(taskIds);
-    const all = parseTasks(await this.readTasks());
-    const queue = all.filter((t) => selected.has(t.id) && !t.done); // file order, open tasks only
+    const resume = this.resumeState;
+    let all: Task[];
+    let queue: Task[];
+    if (resume) {
+      // Resume: the run branch, session and last good commit come from the saved state (checkResume verified them).
+      this.isolation = { isolation: resume.branch ? 'branch' : 'none', planPaths: [] };
+      if (resume.sessionId) this.session = await loadSession(this.root, resume.sessionId);
+      this.lastGood = resume.lastGoodCommit;
+      all = parseTasks(await this.readTasks());
+      queue = all.filter((t) => selected.has(t.id) && !t.done && resume.taskStatus[t.id] === undefined);
+      this.emit({
+        type: 'run_resumed',
+        status: 'running',
+        change,
+        taskIds,
+        mode,
+        agents,
+        budgetUsd: config.runBudgetUsd,
+        totalCostUsd: round(this.totalCostUsd),
+        maxAttemptsPerTask: config.maxAttemptsPerTask,
+        ...(model ? { model } : {}),
+        ...(this.session ? { sessionId: this.session.id, branch: this.session.branch } : {}),
+      });
+      this.emit({ type: 'log', text: `Resuming: ${queue.length} unfinished task(s), $${round(config.runBudgetUsd - this.totalCostUsd)} of the budget left.`, stream: 'system' });
+    } else {
+      try {
+        this.isolation = await checkPreconditions(this.root, config, change, this.deps.git);
+        if (agents > 1 && this.isolation.isolation !== 'branch') {
+          throw new Error('Parallel agents need branch isolation: use a git repository with at least one commit and keep "isolation": "branch".');
+        }
+      } catch (err) {
+        this.emit(started);
+        throw err;
+      }
 
-    if (this.isolation.isolation === 'branch' && queue.length > 0) await this.setUpBranch(change);
-    this.emit({
-      ...started,
-      isolation: this.isolation.isolation,
-      ...(this.isolation.warning ? { warning: this.isolation.warning } : {}),
-      ...(this.session ? { sessionId: this.session.id, branch: this.session.branch } : {}),
-    });
+      all = parseTasks(await this.readTasks());
+      queue = all.filter((t) => selected.has(t.id) && !t.done); // file order, open tasks only
+      // Selected tasks that are already done count as finished in the saved state.
+      for (const t of all) if (selected.has(t.id) && t.done) this.taskStatus.set(t.id, 'done');
 
-    const unknown = taskIds.filter((id) => !all.some((t) => t.id === id));
-    if (unknown.length > 0) this.emit({ type: 'log', text: `Unknown task ids ignored: ${unknown.join(', ')}`, stream: 'system' });
-    for (const t of all) {
-      if (selected.has(t.id) && t.done) this.emit({ type: 'log', text: `Skipping ${t.id}: already done.`, stream: 'system' });
+      if (this.isolation.isolation === 'branch' && queue.length > 0) await this.setUpBranch(change);
+      this.emit({
+        ...started,
+        isolation: this.isolation.isolation,
+        ...(this.isolation.warning ? { warning: this.isolation.warning } : {}),
+        ...(this.session ? { sessionId: this.session.id, branch: this.session.branch } : {}),
+      });
+
+      const unknown = taskIds.filter((id) => !all.some((t) => t.id === id));
+      if (unknown.length > 0) this.emit({ type: 'log', text: `Unknown task ids ignored: ${unknown.join(', ')}`, stream: 'system' });
+      for (const t of all) {
+        if (selected.has(t.id) && t.done) this.emit({ type: 'log', text: `Skipping ${t.id}: already done.`, stream: 'system' });
+      }
     }
     const specPaths = await contextPaths(this.root, change);
     const ctx: TaskCtx = {
@@ -585,6 +739,15 @@ export class ImplementRun extends BaseRun {
     // Dependencies (After: hints) and finished tasks, shared by both modes.
     const queued = new Set(queue.map((t) => t.id));
     const finished = new Map<string, string>();
+    // Resume: tasks that finished before the pause still count (done ones satisfy dependencies, failed ones skip dependents).
+    for (const [id, s] of Object.entries(resume?.taskStatus ?? {})) {
+      if (!selected.has(id)) continue;
+      queued.add(id);
+      finished.set(id, s);
+    }
+    /** The run ends `paused` when a pause stopped it while selected tasks were still unfinished. */
+    const pausedOr = (status: Exclude<RunStatus, 'running'>): { status: Exclude<RunStatus, 'running'> } =>
+      this.pauseRequested && queue.some((t) => { const s = finished.get(t.id); return s === undefined || s === 'stopped'; }) ? { status: 'paused' } : { status };
     const problems = dependencyProblems(queue, all);
     if (problems.unknown.length > 0) {
       this.emit({ type: 'log', text: `Ignoring unknown task ids in After: hints: ${problems.unknown.join(', ')}`, stream: 'system' });
@@ -620,19 +783,18 @@ export class ImplementRun extends BaseRun {
 
     if (agents <= 1) {
       for (;;) {
-        if (this.stopped) break;
+        if (this.stopped || this.pauseRequested) break;
         await skipFailedDependents();
         const { task } = nextEligible(queue, [], finished, queued);
         if (!task) break;
         const r = await this.runTask(task, ctx, async () => this.sequentialEnv(task, change));
         finished.set(task.id, r.status);
         if (r.budget) return { status: 'budget_exceeded' };
-        if (r.status === 'stopped') return { status: 'stopped' };
+        if (r.status === 'stopped') return pausedOr('stopped');
         if (r.status === 'blocked') return { status: 'blocked' };
         if (r.status !== 'done') anyFailed = true;
       }
-      if (this.stopped) return { status: 'stopped' };
-      return { status: anyFailed ? 'failed' : 'completed' };
+      return pausedOr(this.stopped ? 'stopped' : anyFailed ? 'failed' : 'completed');
     }
 
     // Parallel: up to `agents` tasks at once; the first eligible task in file order starts whenever an agent is free.
@@ -644,7 +806,7 @@ export class ImplementRun extends BaseRun {
       const running = new Map<string, { task: Task; promise: Promise<void> }>();
       const fill = async (): Promise<void> => {
         await skipFailedDependents();
-        while (halt === undefined && !this.stopped && running.size < agents) {
+        while (halt === undefined && !this.stopped && !this.pauseRequested && running.size < agents) {
           const { task, waiting } = nextEligible(queue, [...running.values()].map((r) => r.task), finished, queued);
           for (const w of waiting) {
             if (announcedWaiting.has(w.taskId)) continue;
@@ -677,9 +839,9 @@ export class ImplementRun extends BaseRun {
       await removeRunWorktrees(this.root, this.id, this.deps.git).catch(() => undefined);
     }
     if (firstError !== undefined) throw firstError;
-    if (this.stopped) return { status: 'stopped' };
+    if (this.stopped && !this.pauseRequested) return { status: 'stopped' };
     if (halt) return { status: halt };
-    return { status: anyFailed ? 'failed' : 'completed' };
+    return pausedOr(this.stopped ? 'stopped' : anyFailed ? 'failed' : 'completed');
   }
 
   /**
@@ -780,4 +942,58 @@ export interface Runner {
 
 export function createRunner(options: RunnerOptions): ImplementRun {
   return new ImplementRun(options);
+}
+
+/**
+ * Why a paused or interrupted run cannot be resumed, or undefined when it can. Changes nothing.
+ * Resume never redoes or merges silently: anything that moved under the run is refused.
+ */
+export async function checkResume(root: string, state: RunState, gitRunner?: GitRunner): Promise<string | undefined> {
+  if (state.status !== 'paused' && state.status !== 'interrupted') return `Run ${state.runId} is ${state.status}; only paused or interrupted runs can be resumed.`;
+  if (!existsSync(tasksPath(root, state.change))) return `The change ${state.change} no longer exists; start a new run.`;
+  try {
+    await loadConfig(root);
+  } catch (err) {
+    return `The repo config is invalid (${(err as Error).message}); fix it in Settings first.`;
+  }
+  if (state.branch) {
+    const git = createGit(root, gitRunner);
+    if (!(await git.branchExists(state.branch))) return `The run branch ${state.branch} no longer exists; start a new run.`;
+    const head = (await git.must(['rev-parse', `refs/heads/${state.branch}`])).trim();
+    if (state.lastGoodCommit && head !== state.lastGoodCommit) {
+      return `The run branch moved since the run was paused (${state.branch} is at ${head.slice(0, 8)}, the run expected ${state.lastGoodCommit.slice(0, 8)}); start a new run.`;
+    }
+    const current = await git.currentBranch();
+    if (current !== state.branch) return `Check out ${state.branch} to resume this run (currently on ${current ?? 'a detached HEAD'}).`;
+  }
+  if (tasksHashOf(root, state.change) !== state.tasksHash) {
+    return 'tasks.md changed since the run was paused (beyond checkboxes); start a new run so the new tasks are picked up.';
+  }
+  if (state.branch) {
+    const dirty = await createGit(root, gitRunner).dirtyPaths();
+    if (dirty.length > 0) {
+      const list = dirty.slice(0, 5).join(', ') + (dirty.length > 5 ? `, and ${dirty.length - 5} more` : '');
+      const hint = state.status === 'interrupted' && state.lastGoodCommit ? ` After a crash these are usually leftovers of the unfinished attempt (git reset --hard ${state.lastGoodCommit.slice(0, 8)} removes them).` : '';
+      return `The working tree has uncommitted changes (${list}); commit, stash or discard them to resume.${hint}`;
+    }
+  }
+  return undefined;
+}
+
+/** Builds the run that continues a paused or interrupted one: same id, log, budget, attempts and branch. */
+export function resumeRunner(state: RunState, options: { root: string; config: RalphConfig; deps?: Partial<RunnerDeps> }): ImplementRun {
+  return new ImplementRun(
+    {
+      root: options.root,
+      config: applySnapshot(options.config, state.configSnapshot),
+      change: state.change,
+      taskIds: state.taskIds,
+      mode: state.mode,
+      ...(state.model ? { model: state.model } : {}),
+      agents: state.agents,
+      ...(state.reviewerNote ? { reviewerNote: state.reviewerNote } : {}),
+      ...(options.deps ? { deps: options.deps } : {}),
+    },
+    state,
+  );
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { Api, Overview } from '../api.js';
+import type { Api, Overview, ResumableRun } from '../api.js';
 import { ArchiveDialog } from '../components/ArchiveDialog.js';
+import { ResumeBanner } from '../components/ResumeBanner.js';
 import { GitSetupCard } from '../components/GitSetupCard.js';
 
 interface Props {
@@ -10,16 +11,20 @@ interface Props {
   onOpenChange: (name: string) => void;
   onGoToReview: () => void;
   onChanged: () => void;
+  /** A paused or interrupted run was resumed: show it on Implement. */
+  onResumed?: (runId: string, change: string) => void;
 }
 
 export function formatUsd(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
-export function OverviewScreen({ api, visible, onOpenChange, onGoToReview, onChanged }: Props) {
+export function OverviewScreen({ api, visible, onOpenChange, onGoToReview, onChanged, onResumed }: Props) {
   const [data, setData] = useState<Overview>();
   const [error, setError] = useState<string>();
   const [archiving, setArchiving] = useState<string>();
+  const [resumable, setResumable] = useState<ResumableRun[]>([]);
+  const [resumeError, setResumeError] = useState<string>();
 
   const load = useCallback(async () => {
     try {
@@ -28,7 +33,22 @@ export function OverviewScreen({ api, visible, onOpenChange, onGoToReview, onCha
     } catch (err) {
       setError((err as Error).message);
     }
+    try {
+      setResumable(await api.listResumable());
+    } catch {
+      setResumable([]);
+    }
   }, [api]);
+
+  async function resume(r: ResumableRun): Promise<void> {
+    try {
+      await api.resumeRun(r.runId);
+      setResumeError(undefined);
+      onResumed?.(r.runId, r.change);
+    } catch (err) {
+      setResumeError((err as Error).message);
+    }
+  }
 
   useEffect(() => {
     if (visible) void load();
@@ -40,6 +60,8 @@ export function OverviewScreen({ api, visible, onOpenChange, onGoToReview, onCha
 
   return (
     <div className="screen overview">
+      <ResumeBanner api={api} runs={resumable} onResume={resume} onDiscarded={() => void load()} />
+      {resumeError && <p className="error">{resumeError}</p>}
       <div className="grid">
         <section className="card">
           <h3>Repository</h3>

@@ -45,3 +45,10 @@ No scheduled or automatic resume, no resume across repos, no pausing the Termina
 - **Double-spending budget after a crash:** the cost of an attempt in flight at crash time is lost (it was never saved). Mitigation: the state is saved on every `attempt_finished`, so at most one attempt's cost goes uncounted. Documented in the UI ("cost of an interrupted attempt may be missing").
 - **The user edits the repo while paused.** Mitigation: the preconditions refuse resume with a specific message ("the run branch moved", "tasks.md changed", "uncommitted changes").
 - **State and log drift.** The state file is the source of truth for resume, and the log is append-only history; History keeps working from the log.
+
+## Implementation notes
+- `lastFailure` is stored per task (`{ "<taskId>": [{ id, command?, output }] }`) instead of a single `{ taskId, validators }` object, because parallel runs can have several tasks waiting for a retry.
+- An attempt is counted when it starts (so the state saved at `attempt_finished` includes it) and uncounted again if "Pause now" kills it.
+- A paused run emits `run_paused` instead of `run_finished`; the SSE stream and the web client close on either. History takes the last of `run_finished` / `run_paused` / `run_interrupted` and counts each task once (its last `task_finished`).
+- Resume also requires the run branch to be checked out (otherwise it says which branch to check out), so it never switches branches by itself.
+- Unrelated fix: the `add-review-and-undo` archive regression test now allows later MODIFIED deltas to append scenarios (token-quick-wins added one to "Repo config with safe defaults").

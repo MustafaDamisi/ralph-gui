@@ -36,6 +36,8 @@ export function App({ api: injected }: { api?: Api }) {
   const [initializing, setInitializing] = useState(false);
   // A run to show live: one already active on first load (page refresh), or a retry started from Review.
   const [attach, setAttach] = useState<WorkspaceInfo['activeRun']>(null);
+  // Bumped on every attach request so re-attaching to the same run id (a resume) still fires.
+  const [attachKey, setAttachKey] = useState(0);
 
   const refresh = useCallback(
     async (select?: string) => {
@@ -181,6 +183,12 @@ export function App({ api: injected }: { api?: Api }) {
                 }}
                 onGoToReview={() => setTab('Review')}
                 onChanged={() => void refresh()}
+                onResumed={(runId, name) => {
+                  setChange(name);
+                  setAttach({ id: runId, kind: 'implement' });
+                  setAttachKey((k) => k + 1);
+                  setTab('Implement');
+                }}
               />
             </section>
             <section role="tabpanel" id="panel-Plan" aria-labelledby="tab-Plan" hidden={tab !== 'Plan'}>
@@ -201,6 +209,7 @@ export function App({ api: injected }: { api?: Api }) {
                 change={change}
                 config={workspace.config}
                 attachRunId={attachFor('implement')}
+                attachKey={attachKey}
                 root={workspace.root}
                 isolation={workspace.isolation}
                 onRunFinished={() => void refresh()}

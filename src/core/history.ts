@@ -4,7 +4,7 @@ import type { RunEvent, RunKind, RunMode } from './events.js';
 
 export const MAX_HISTORY = 200;
 
-export type HistoryStatus = Extract<RunEvent, { type: 'run_finished' }>['status'] | 'running' | 'incomplete';
+export type HistoryStatus = Extract<RunEvent, { type: 'run_finished' }>['status'] | 'running' | 'incomplete' | 'paused' | 'interrupted';
 
 export interface RunSummary {
   id: string;
@@ -59,17 +59,31 @@ function round(n: number): number {
 export function summarize(id: string, events: RunEvent[], activeRunId?: string): RunSummary | undefined {
   const first = events[0];
   if (!first || first.type !== 'run_started') return undefined;
-  const finished = events.find((e): e is Extract<RunEvent, { type: 'run_finished' }> => e.type === 'run_finished');
-  const tasks = { done: 0, failed: 0, blocked: 0, stopped: 0 };
+  // A paused run gets run_paused, then run_resumed and later run_finished: the last of these wins.
+  let finished: Extract<RunEvent, { type: 'run_finished' }> | undefined;
+  let halted: 'paused' | 'interrupted' | undefined;
+  const lastTaskStatus = new Map<string, Extract<RunEvent, { type: 'task_finished' }>['status']>();
   let cost = 0;
   for (const e of events) {
-    if (e.type === 'task_finished') tasks[e.status === 'conflict' || e.status === 'skipped' ? 'failed' : e.status] += 1;
+    if (e.type === 'task_finished') lastTaskStatus.set(e.taskId, e.status);
     if (e.type === 'attempt_finished') cost = e.totalCostUsd;
+    if (e.type === 'run_finished') {
+      finished = e;
+      halted = undefined;
+    } else if (e.type === 'run_paused' || e.type === 'run_interrupted') {
+      halted = e.type === 'run_paused' ? 'paused' : 'interrupted';
+      cost = e.totalCostUsd;
+    } else if (e.type === 'run_resumed') {
+      finished = undefined;
+      halted = undefined;
+    }
   }
+  const tasks = { done: 0, failed: 0, blocked: 0, stopped: 0 };
+  for (const s of lastTaskStatus.values()) tasks[s === 'conflict' || s === 'skipped' ? 'failed' : s] += 1;
   const summary: RunSummary = {
     id,
     kind: first.kind,
-    status: finished ? finished.status : id === activeRunId ? 'running' : 'incomplete',
+    status: finished ? finished.status : id === activeRunId ? 'running' : (halted ?? 'incomplete'),
     startedAt: first.ts,
     totalCostUsd: round(finished ? finished.totalCostUsd : cost),
     tasks,
