@@ -308,7 +308,7 @@ npm run build                   # tsc → dist/, vite → dist/web
 
 - **Coverage floor:** lines 70%, functions 70%, branches 60% for `src/core/**` and `src/server/**` (the web UI is tested but not measured yet). Today it's about 94% / 93% / 84%.
 - **End-to-end:** `tests/e2e/` covers the happy path (initialize → plan → implement → review → merge), pause and resume, History, and a failing validator. They never run the real `claude`. First run: `npx playwright install chromium`. See `tests/e2e/README.md`.
-- **CI** (`.github/workflows/ci.yml`) runs typecheck, lint, tests with coverage and the build on Node 20 and 22, then the end-to-end tests, on every push to `main` and every pull request.
+- **CI** (`.github/workflows/ci.yml`) runs typecheck, lint, tests with coverage and the build on Node 22 and 24, then the end-to-end tests, on every push to `main` and every pull request. Developing and testing needs Node 22.12 or newer (Vitest 5 and jsdom require it).
 - **Performance smoke tests** check that 500 tasks parse, 10,000 events summarize and Implement renders 200 tasks, each in under a second.
 
 ### Reliability

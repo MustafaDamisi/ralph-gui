@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22]
+        # The dev toolchain needs Node 22.12+ (Vitest 5: ^22.12.0, jsdom 31: ^22.22.2), so Node 20 cannot run the tests.
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

@@ -44,4 +44,6 @@ No load or multi-user testing, no real-Claude E2E, no telemetry, no change to th
 - `/api/health` checks Claude through an injectable `claudeCheck` (default: `claude --version` once, cached), so tests never run the real CLI.
 - The startup worktree scan is exposed as `app.state.startup`; it touches git only when there is something to remove.
 - The run event stream accepts `?from=<seq>` (besides `Last-Event-ID`); the client retries once from the last seen event and otherwise reports `lost`. The terminal stream retries once too and writes a "Connection lost" line into the terminal.
+- **CI matrix is Node 22 and 24, not 20 and 22:** the dev toolchain cannot run on Node 20 (Vitest 5 needs `^22.12.0`, jsdom 31 needs `^22.22.2`; on Node 20 every jsdom worker fails to start). `package.json` still says `engines.node >=20` for running the app; that is no longer verified in CI and should be decided in `npm-publish`.
+- The first CI run also caught a Windows-only assumption in `tests/core/worktree.test.ts` (a POSIX symlink is not matched by a `node_modules/` gitignore pattern, so the explicit exclude is expected there); fixed.
 - E2E: `tests/e2e/server.ts` (started by Playwright's webServer via tsx) adds test-only POST routes for fresh repos, Claude's behaviour, commits and git output (POST because the app's static catch-all answers every GET).
