@@ -3,7 +3,7 @@
 ## Purpose
 Running Claude Code headless for implement runs (single pass and loop), with budget, stop, run logs and optional checkpoint commits.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `token-quick-wins` (2026-12-03)._ _Updated by `add-reviewer-agent` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -50,7 +50,7 @@ The implement prompt MUST include: the change name, the task id/title/body, the 
 - **THEN** it contains "## Reviewer note" and "use a Map"
 
 ### Requirement: Single-pass mode
-In `single` mode, for each selected open task in order, the runner MUST run Claude once, restore checkboxes, then run all validators once. If all pass, it SHALL tick the task; otherwise it SHALL mark the task `failed` and continue to the next selected task. It SHALL NOT retry.
+In `single` mode, for each selected open task in order, the runner MUST run Claude once, restore checkboxes, then run the validators once (stopping at the first failing validator when `failFastValidators` is on). If all that ran pass and none was skipped, it SHALL tick the task; otherwise it SHALL mark the task `failed` and continue to the next selected task. It SHALL NOT retry.
 
 #### Scenario: One attempt only
 - **GIVEN** a fake Claude and a validator that always fails
@@ -136,3 +136,35 @@ Implement, plan and retry runs MUST accept an optional `model` that overrides `c
 - **GIVEN** a fake process that prints `{"type":"result","total_cost_usd":0.1,"is_error":false,"result":"final answer"}`
 - **WHEN** the run finishes
 - **THEN** the result's `text` is `final answer`
+
+### Requirement: Fail-fast validators
+`runValidators(validators, { failFast })` MUST stop after the first validator that fails and return only the results of the validators that ran. Implement runs (sequential and parallel) SHALL pass `failFast: config.failFastValidators`. Validate runs and archive runs SHALL always run every validator.
+
+#### Scenario: Stops at the first failure
+- **GIVEN** validators `typecheck` (fails), `test`, `lint`
+- **WHEN** an implement attempt runs them with `failFastValidators` on
+- **THEN** only `typecheck` was executed and exactly one `validator_result` was emitted for that attempt
+
+#### Scenario: Validate tab runs everything
+- **GIVEN** the same validators
+- **WHEN** a validate run finishes
+- **THEN** all three were executed
+
+#### Scenario: Opt out
+- **GIVEN** `failFastValidators: false`
+- **WHEN** an implement attempt runs the same validators
+- **THEN** all three were executed
+
+### Requirement: Runner runs the validators
+The implement prompt MUST NOT ask Claude to run the configured validators. It SHALL list them under a heading stating that the runner runs them after Claude finishes, and SHALL contain the instruction "Run ONLY the single most relevant test for the files you changed. Do NOT run the full test suite, typecheck, lint, or build — the runner runs those after you finish."
+
+#### Scenario: No self-validation
+- **WHEN** an implement prompt is built with validators `npm run test` and `npm run build`
+- **THEN** it contains both commands and "Do NOT run the full test suite", and does not contain "Run them yourself"
+
+### Requirement: Terse prompts
+Implement, conflict-resolution, plan and reviewer prompts MUST each contain the exact line: "Be terse. Do not explain your changes, do not write a summary, do not add preamble. Output code and test changes only, plus at most 3 lines if a decision needs explaining." (The reviewer variant keeps its JSON answer format, which takes precedence over "code and test changes only".)
+
+#### Scenario: Every prompt is terse
+- **WHEN** an implement prompt, a conflict prompt, a plan prompt and a reviewer prompt are built
+- **THEN** each contains "Be terse. Do not explain your changes"

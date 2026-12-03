@@ -3,20 +3,25 @@
 ## Purpose
 An optional read-only second agent that reviews each passing task against its spec before it is committed.
 
-_Introduced by change `add-reviewer-agent` (archived 2026-12-02)._
+_Introduced by change `add-reviewer-agent` (archived 2026-12-02)._ _Updated by `token-quick-wins` (2026-12-03)._
 
 ## Requirements
 
 ### Requirement: Reviewer invocation
-`buildReviewerArgs(prompt, { model?, maxBudgetUsd })` MUST produce Claude args with `--allowedTools Read Glob Grep` only (no `Write`, `Edit` or `Bash`), `--permission-mode acceptEdits`, and `--model` when a model is given. `buildReviewerPrompt({ change, task, specPaths, diff })` SHALL include the task id/title/body, every spec path, the diff (truncated to its first 60,000 characters with a note when longer), the instruction to judge only against the task and the spec scenarios, and the exact JSON answer format.
+`buildReviewerArgs(prompt, { model?, maxBudgetUsd })` MUST produce Claude args with `--allowedTools Read Glob Grep` only (no `Write`, `Edit` or `Bash`), `--permission-mode acceptEdits`, and `--model` when a model is given. `buildReviewerPrompt({ change, task, specPaths, diff })` SHALL include the task id/title/body, every spec path, the diff, the instruction to judge only against the task and the spec scenarios, and the exact JSON answer format. The diff SHALL be at most 15,000 characters. When the task has `Files:` hints, only the per-file sections of the diff whose path overlaps a hinted path SHALL be included, and the other changed files SHALL be listed by name under "Also changed (not shown)". When the diff is cut, the prompt SHALL say "diff truncated" and tell the reviewer to `Read` the listed files it needs.
 
 #### Scenario: Read-only reviewer
 - **WHEN** reviewer args are built with model `haiku` and budget 1.5
 - **THEN** the `--allowedTools` values are exactly `Read`, `Glob`, `Grep`, and the args contain `--model haiku` and `--max-budget-usd 1.5`
 
 #### Scenario: Long diff truncated
-- **WHEN** the prompt is built with a diff of 100,000 characters
-- **THEN** the prompt contains the first 60,000 characters of the diff and the text "diff truncated"
+- **WHEN** the prompt is built with a diff of 100,000 characters for a task without `Files:` hints
+- **THEN** the prompt contains the first 15,000 characters of the diff and the text "diff truncated"
+
+#### Scenario: Diff focused on the task's files
+- **GIVEN** a diff touching `site/styles.css`, `site/index.html` and `docs/notes.md`, and a task with `Files: site/styles.css`
+- **WHEN** the reviewer prompt is built
+- **THEN** it contains the `site/styles.css` section, does not contain the other two sections' hunks, and lists `site/index.html` and `docs/notes.md` under "Also changed (not shown)"
 
 ### Requirement: Verdict parsing
 `parseVerdict(text)` MUST read the last fenced ```json block, or else the last `{...}` object containing `"verdict"`, from the reviewer's final text. It SHALL return `{ verdict: "approve" | "changes_requested", summary, findings: [{ severity: "high" | "medium" | "low", file?, line?, message }] }`, dropping findings with an unknown severity or no message. Anything unparseable SHALL return `{ verdict: "inconclusive", summary: <reason>, findings: [] }`.
