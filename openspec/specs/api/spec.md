@@ -3,7 +3,7 @@
 ## Purpose
 The local HTTP API and Server-Sent Events stream that the UI uses.
 
-_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `pause-resume` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-built-in-terminal` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
+_Introduced by change `build-ralph-gui` (archived 2026-12-02)._ _Updated by `history-cost` (2026-12-03)._ _Updated by `ai-commit` (2026-12-03)._ _Updated by `pause-resume` (2026-12-03)._ _Updated by `add-parallel-agents` (2026-12-02)._ _Updated by `add-built-in-terminal` (2026-12-02)._ _Updated by `add-quick-actions` (2026-12-02)._ _Updated by `add-developer-hub` (2026-12-02)._ _Updated by `add-review-and-undo` (2026-12-02)._
 
 ## Requirements
 
@@ -291,3 +291,14 @@ Both POSTs SHALL return 409 while a run is active, and 400 when HEAD is detached
 - **GIVEN** dirty `.env` and `src/a.ts`
 - **WHEN** preview is called for all files
 - **THEN** the fake Claude's prompt does not contain ".env" contents, and the response lists `.env` in `excluded`
+
+### Requirement: History query endpoints
+`GET /api/history` MUST accept the filters from the history spec and return `{ runs, totals, totalCount }`. Without parameters it SHALL behave as today (newest 50 runs with totals, plus `totalCount`). A bad date, a bad sort or `limit` above 200 SHALL return 400. The API SHALL also provide `GET /api/history/export?format=csv|json&<filters>` (with `Content-Disposition: attachment`), `GET /api/history/stats?<filters>`, and `DELETE /api/runs/:id` (404 when unknown, 409 when it is the active run).
+
+#### Scenario: Validation
+- **WHEN** `/api/history` is called with `from=yesterday`, with `sort=size`, and with `limit=500`
+- **THEN** each returns 400
+
+#### Scenario: Export download
+- **WHEN** `GET /api/history/export?format=csv` is called
+- **THEN** the status is 200, `Content-Type` starts with `text/csv`, and `Content-Disposition` names a `.csv` file
